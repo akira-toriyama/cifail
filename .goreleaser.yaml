@@ -43,12 +43,15 @@ homebrew_casks:
     commit_msg_template: ":package:(tap)= bump {{ .ProjectName }} to {{ .Tag }}"
     description: "Bounded, high-signal extractor of a GitHub Actions run's failing logs (for agents)"
     # The binary is unsigned; strip the quarantine xattr on macOS so Gatekeeper
-    # allows launch (same pattern as the family's other casks).
+    # allows launch. Homebrew's declarative steps DSL (`postflight_steps`,
+    # brew 6f0b2e2 2026-05-24): GoReleaser 2.19 deprecated the Ruby `install:`
+    # block and `goreleaser check` exits 2 over it at 2.20.0. Same block as
+    # glyph's (#359) and furrow's (#562).
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/cifail"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cifail"]
           end
 
 release:
