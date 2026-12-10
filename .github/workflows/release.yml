@@ -67,9 +67,9 @@ jobs:
       # ref, `version:` and the release-notes action's ref below in lockstep
       # when bumping: that action runs the binary installed here.
       - name: install glyph
-        uses: akira-toriyama/glyph/.github/actions/install@v8.0.0
+        uses: akira-toriyama/glyph/.github/actions/install@v8.0.1
         with:
-          version: v8.0.0
+          version: v8.0.1
           token: ${{ github.token }}
 
       # The tag-time notes rule is the action's (its header), not this file's:
@@ -83,7 +83,7 @@ jobs:
       # checkout's fetch-depth: 0.
       - name: release notes (glyph)
         id: notes
-        uses: akira-toriyama/glyph/.github/actions/release-notes@v8.0.0
+        uses: akira-toriyama/glyph/.github/actions/release-notes@v8.0.1
         with:
           token: ${{ github.token }}
 
