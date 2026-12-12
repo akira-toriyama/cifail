@@ -28,6 +28,7 @@
           pname = "cifail";
           inherit version;
           src = ./.;
+          # go.sum sha256: 8443a862d2e8b05ac34298d963911aa22b0e54978185655078ae2e83346cfa51
           vendorHash = "sha256-7K17JaXFsjf163g5PXCb5ng2gYdotnZ2IDKk8KFjNj0=";
           ldflags = [
             "-s" "-w"
