@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ var epoch = time.Date(2026, 7, 3, 0, 0, 0, 0, time.UTC)
 type fakeClock struct {
 	t       time.Time
 	onSleep func()
+	slept   []time.Duration
 }
 
 func newClock() *fakeClock          { return &fakeClock{t: epoch} }
@@ -33,6 +35,7 @@ func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 		return err
 	}
 	c.t = c.t.Add(d)
+	c.slept = append(c.slept, d)
 	return nil
 }
 
@@ -467,5 +470,89 @@ func TestSuiteErrorPropagates(t *testing.T) {
 	var ce *core.Error
 	if !errors.As(err, &ce) || ce.Code != core.CodeAPI {
 		t.Fatalf("got %v, want CodeAPI", err)
+	}
+}
+
+func TestPollIntervalWidensWithTheWait(t *testing.T) {
+	cases := []struct {
+		waited time.Duration
+		want   time.Duration
+	}{
+		{0, 10 * time.Second},
+		{2*time.Minute - time.Second, 10 * time.Second},
+		{2 * time.Minute, 30 * time.Second},
+		{10*time.Minute - time.Second, 30 * time.Second},
+		{10 * time.Minute, time.Minute},
+		{3 * time.Hour, time.Minute},
+	}
+	for _, tc := range cases {
+		if got := pollInterval(tc.waited); got != tc.want {
+			t.Errorf("pollInterval(%s) = %s, want %s", tc.waited, got, tc.want)
+		}
+	}
+}
+
+// sleepsOf runs one call against a run that never finishes and returns the
+// pauses it took.
+func sleepsOf(t *testing.T, started time.Time, interval time.Duration) []time.Duration {
+	t.Helper()
+	clk := newClock()
+	run := running(1, "ci")
+	run.StartedAt = started
+	o := opts()
+	o.Interval, o.Timeout = interval, 24*time.Hour
+	v, err := Run(context.Background(), &fakePoller{polls: [][]RunState{{run}}}, clk, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" {
+		t.Fatalf("conclusion = %q, want pending", v.Conclusion)
+	}
+	return clk.slept
+}
+
+func repeat(d time.Duration, n int) []time.Duration {
+	out := make([]time.Duration, n)
+	for i := range out {
+		out[i] = d
+	}
+	return out
+}
+
+func TestRunWithoutIntervalPollsByTheAgeOfTheRuns(t *testing.T) {
+	// A run that starts with the call: 10s for its first two minutes, then 30s
+	// up to the per-call ceiling of 540s.
+	fresh := sleepsOf(t, epoch, 0)
+	if want := append(repeat(10*time.Second, 12), repeat(30*time.Second, 14)...); !slices.Equal(fresh, want) {
+		t.Errorf("fresh run: slept %v, want %v", fresh, want)
+	}
+	// A call that resumes a wait on a run 15 minutes old polls once a minute
+	// from its first pause.
+	old := sleepsOf(t, epoch.Add(-15*time.Minute), 0)
+	if want := repeat(time.Minute, 9); !slices.Equal(old, want) {
+		t.Errorf("old run: slept %v, want %v", old, want)
+	}
+}
+
+func TestRunWithIntervalKeepsIt(t *testing.T) {
+	got := sleepsOf(t, epoch.Add(-15*time.Minute), 10*time.Second)
+	if want := repeat(10*time.Second, 54); !slices.Equal(got, want) {
+		t.Errorf("slept %v, want %v", got, want)
+	}
+}
+
+func TestRunBeforeAnyRunIsListedPollsByTheAgeOfTheCall(t *testing.T) {
+	clk := newClock()
+	o := opts()
+	o.Interval = 0
+	v, err := Run(context.Background(), &fakePoller{polls: [][]RunState{{}}}, clk, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "no_runs" {
+		t.Fatalf("conclusion = %q, want no_runs", v.Conclusion)
+	}
+	if want := repeat(10*time.Second, 6); !slices.Equal(clk.slept, want) {
+		t.Errorf("slept %v, want %v", clk.slept, want)
 	}
 }

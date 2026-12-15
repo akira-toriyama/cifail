@@ -54,7 +54,7 @@ func TestRunWaitRejectsBadFlags(t *testing.T) {
 		{"budget", 0, 0, time.Minute, time.Second},
 		{"context", 8192, -1, time.Minute, time.Second},
 		{"timeout", 8192, 0, 0, time.Second},
-		{"interval", 8192, 0, time.Minute, 0},
+		{"interval", 8192, 0, time.Minute, -time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
