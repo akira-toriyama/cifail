@@ -1,0 +1,159 @@
+package cli
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/akira-toriyama/cifail/internal/model"
+)
+
+// verdictText renders a wait verdict as the text `cifail wait` prints by
+// default. The JSON forms (--json, --ndjson) carry the same verdict in full;
+// the text keeps what a reader acts on:
+//
+//	line 1   conclusion, run count, elapsed seconds, short sha
+//	a block  per run that failed or has not finished, with its URL and, when
+//	         red, each failed step's annotations and excerpts
+//	a line   per remaining conclusion, naming its runs ("success: ci, lint")
+//	a line   saying what to do next when the verdict is not terminal
+//
+// Runs are grouped so a green verdict of any size stays two lines.
+func verdictText(v model.Verdict) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s · %s · %ds · %s\n", v.Conclusion, countRuns(len(v.Runs)), v.ElapsedS, shortSHA(v.SHA))
+
+	var groups []string // conclusions in first-seen order
+	names := map[string][]string{}
+	for _, r := range v.Runs {
+		if runNeedsDetail(r) {
+			writeRunDetail(&b, r)
+			continue
+		}
+		key := r.Conclusion
+		if _, seen := names[key]; !seen {
+			groups = append(groups, key)
+		}
+		names[key] = append(names[key], r.Name)
+	}
+	for _, key := range groups {
+		fmt.Fprintf(&b, "%s: %s\n", key, strings.Join(countRepeats(names[key]), ", "))
+	}
+
+	if v.Budget.OmittedLines > 0 {
+		fmt.Fprintf(&b, "budget: %d of %d bytes used, %d log lines omitted (raise --budget-bytes for more)\n",
+			v.Budget.UsedBytes, v.Budget.LimitBytes, v.Budget.OmittedLines)
+	}
+	if v.Note != "" {
+		fmt.Fprintf(&b, "note: %s\n", v.Note)
+	}
+	switch v.Conclusion {
+	case "pending":
+		b.WriteString("next: not finished within this call; run the same command again to keep waiting\n")
+	case "timed_out":
+		b.WriteString("next: not finished within --timeout; raise --timeout to wait longer, or open the runs above\n")
+	}
+	return b.String()
+}
+
+// runNeedsDetail reports whether a run gets its own block: it has not finished,
+// or it finished with anything a reader has to open (every conclusion but the
+// three that need no action).
+func runNeedsDetail(r model.RunOutcome) bool {
+	if r.Status != "completed" {
+		return true
+	}
+	switch r.Conclusion {
+	case "success", "skipped", "neutral":
+		return false
+	}
+	return true
+}
+
+func writeRunDetail(b *strings.Builder, r model.RunOutcome) {
+	state := r.Conclusion
+	if r.Status != "completed" {
+		state = r.Status
+	}
+	fmt.Fprintf(b, "%s: %s", state, r.Name)
+	if r.Event != "" {
+		fmt.Fprintf(b, " (%s)", r.Event)
+	}
+	if r.HTMLURL != "" {
+		fmt.Fprintf(b, " %s", r.HTMLURL)
+	}
+	b.WriteString("\n")
+	for _, j := range r.Jobs {
+		for _, s := range j.FailedSteps {
+			fmt.Fprintf(b, "  job %q step %d %q", j.Name, s.Number, s.Name)
+			if s.OmittedLines > 0 {
+				fmt.Fprintf(b, " (%d lines omitted)", s.OmittedLines)
+			}
+			b.WriteString("\n")
+			// A matcher that fires on both of a job's log streams reports each
+			// problem twice; the second copy tells the reader nothing.
+			seen := map[string]bool{}
+			for _, a := range s.Annotations {
+				line := fmt.Sprintf("    %s%s: %s\n", a.Level, annotationPlace(a), a.Message)
+				if !seen[line] {
+					seen[line] = true
+					b.WriteString(line)
+				}
+			}
+			for _, e := range s.Excerpts {
+				fmt.Fprintf(b, "    log line %d (%s):\n", e.StartLine, e.Reason)
+				for _, line := range e.Lines {
+					fmt.Fprintf(b, "      %s\n", ansiCSI.ReplaceAllString(line, ""))
+				}
+			}
+		}
+	}
+}
+
+// ansiCSI matches the colour and cursor sequences runners write into step
+// logs. JSON output escapes them; in text they would reach the terminal raw.
+var ansiCSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func annotationPlace(a model.Annotation) string {
+	if a.Path == "" {
+		return ""
+	}
+	if a.StartLine == 0 {
+		return " " + a.Path
+	}
+	return fmt.Sprintf(" %s:%d", a.Path, a.StartLine)
+}
+
+// countRepeats folds a name that occurs more than once into "name ×n", keeping
+// first-seen order: one workflow triggered by several events of a commit is
+// several runs with one name.
+func countRepeats(names []string) []string {
+	count := map[string]int{}
+	var order []string
+	for _, n := range names {
+		if count[n] == 0 {
+			order = append(order, n)
+		}
+		count[n]++
+	}
+	for i, n := range order {
+		if count[n] > 1 {
+			order[i] = fmt.Sprintf("%s ×%d", n, count[n])
+		}
+	}
+	return order
+}
+
+func countRuns(n int) string {
+	if n == 1 {
+		return "1 run"
+	}
+	return fmt.Sprintf("%d runs", n)
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}

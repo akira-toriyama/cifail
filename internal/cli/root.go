@@ -1,6 +1,7 @@
 // Package cli is cifail's cobra adapter: it parses flags, drives the collect
 // pipeline, and renders the result (pretty JSON by default, compact with
-// --ndjson) — mapping everything to cifail's exit-code contract. It holds no
+// --ndjson; wait prints text unless asked for JSON) — mapping everything to
+// cifail's exit-code contract. It holds no
 // extraction logic; that lives in internal/{gh,collect,extract}.
 package cli
 
