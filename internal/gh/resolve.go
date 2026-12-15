@@ -2,8 +2,11 @@ package gh
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/akira-toriyama/cifail/internal/core"
@@ -63,14 +66,11 @@ func (c *Client) ResolveRun(ctx context.Context, t Target) (model.Run, error) {
 		return toRun(r), nil
 
 	case t.PR != 0:
-		var pr apiPull
-		if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/pulls/%d", t.PR)), &pr); err != nil {
+		sha, err := c.PullHeadSHA(ctx, t.PR)
+		if err != nil {
 			return model.Run{}, err
 		}
-		if pr.Head.SHA == "" {
-			return model.Run{}, core.APIf("PR #%d has no head SHA", t.PR)
-		}
-		return c.latestFailure(ctx, url.Values{"head_sha": {pr.Head.SHA}}, fmt.Sprintf("PR #%d", t.PR))
+		return c.latestFailure(ctx, url.Values{"head_sha": {sha}}, fmt.Sprintf("PR #%d", t.PR))
 
 	case t.Branch != "":
 		return c.latestFailure(ctx, url.Values{"branch": {t.Branch}}, fmt.Sprintf("branch %q", t.Branch))
@@ -78,6 +78,56 @@ func (c *Client) ResolveRun(ctx context.Context, t Target) (model.Run, error) {
 	default:
 		return model.Run{}, core.Usagef("no target: pass --run, --pr, or --branch (or run inside a repo checkout)")
 	}
+}
+
+// PullHeadSHA returns the head commit sha of a pull request.
+func (c *Client) PullHeadSHA(ctx context.Context, pr int) (string, error) {
+	var p apiPull
+	if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/pulls/%d", pr)), &p); err != nil {
+		return "", err
+	}
+	if p.Head.SHA == "" {
+		return "", core.APIf("PR #%d has no head SHA", pr)
+	}
+	return p.Head.SHA, nil
+}
+
+// ResolveCommit resolves a ref the commits API accepts (a short sha, a branch
+// or a tag) to its full commit sha. A ref GitHub does not know is the caller's
+// input error (exit 2), not an API failure: GitHub answers 422 for an unknown
+// or ambiguous sha and 404 for an unknown branch.
+func (c *Client) ResolveCommit(ctx context.Context, ref string) (string, error) {
+	segs := strings.Split(ref, "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	path := c.repoPath("/commits/" + strings.Join(segs, "/"))
+	req, err := c.newRequest(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", core.APIf("GET %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusUnprocessableEntity:
+		return "", core.Usagef("%q does not name a commit in %s/%s", ref, c.Owner, c.Repo)
+	default:
+		return "", c.statusError(path, resp)
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&commit); err != nil {
+		return "", core.APIf("decode %s: %v", path, err)
+	}
+	if commit.SHA == "" {
+		return "", core.APIf("commit %q has no sha", ref)
+	}
+	return commit.SHA, nil
 }
 
 func (c *Client) latestFailure(ctx context.Context, filter url.Values, desc string) (model.Run, error) {

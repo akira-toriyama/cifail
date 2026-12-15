@@ -14,7 +14,9 @@ internal/gh           → GitHub REST (reuses `gh auth token`); resolve run, job
                         annotations, log archive, runs-for-sha, all-jobs/attempt-
                         jobs/branch-runs (for `flake`). IO lives here and ONLY here.
 internal/wait         → PURE poll/aggregate/exit logic for the `wait` subcommand;
-                        a gh Poller + a Clock are injected (no IO here)
+                        a gh Poller + a Clock are injected (no IO here). The
+                        Poller owns the target — every run of a commit, or the
+                        one run `--run` names — so wait never learns which.
 internal/flake        → PURE flaky-vs-real verdict for the `flake` subcommand;
                         cli gathers an Evidence snapshot (all IO), Decide reasons
                         over it (no IO). The honesty gate lives here.

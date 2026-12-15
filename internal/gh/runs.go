@@ -63,3 +63,14 @@ func (c *Client) RunsForSHA(ctx context.Context, sha string) ([]RunSummary, erro
 	}
 	return out, nil
 }
+
+// Run returns one workflow run's status snapshot by id. `wait --run` polls it:
+// a run id is the only handle that tells a workflow_dispatch run or a rerun
+// apart from the other runs of the same head sha.
+func (c *Client) Run(ctx context.Context, runID int64) (RunSummary, error) {
+	var r apiRun
+	if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/actions/runs/%d", runID)), &r); err != nil {
+		return RunSummary{}, err
+	}
+	return toRunSummary(r), nil
+}

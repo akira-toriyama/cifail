@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/akira-toriyama/cifail/internal/core"
+	"github.com/akira-toriyama/cifail/internal/gh"
+	"github.com/spf13/cobra"
 )
 
 func TestFinishSilentSkipsStderr(t *testing.T) {
@@ -65,13 +68,123 @@ func TestRunWaitRejectsBadFlags(t *testing.T) {
 	}
 }
 
-func TestRunWaitRejectsShortSHA(t *testing.T) {
-	withWaitFlags(t)
-	waitSHA = "1c27b08" // short sha — GitHub's head_sha filter needs the full 40
-	err := runWait(nil, nil)
+// --run, --pr and --sha each name the target, so two at once is a usage error —
+// decided before any network call.
+func TestRunWaitRejectsTwoTargets(t *testing.T) {
+	cases := []struct {
+		name string
+		run  int64
+		pr   int
+		sha  string
+	}{
+		{"run and pr", 1, 2, ""},
+		{"run and sha", 1, 0, "main"},
+		{"pr and sha", 0, 2, "main"},
+		{"negative run", -1, 0, ""},
+		{"negative pr", 0, -1, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withWaitFlags(t)
+			waitRun, waitPR, waitSHA = tc.run, tc.pr, tc.sha
+			err := runWait(nil, nil)
+			var ce *core.Error
+			if !errors.As(err, &ce) || ce.Code != core.CodeUsage {
+				t.Fatalf("want usage error, got %v", err)
+			}
+		})
+	}
+}
+
+// A bare number is how a caller guesses "wait on PR 42": the error must name
+// the flags, which cobra's own "unknown command" does not.
+func TestWaitArgsNamesTheTargetFlags(t *testing.T) {
+	if err := waitArgs(nil, nil); err != nil {
+		t.Fatalf("no args: %v", err)
+	}
+	err := waitArgs(nil, []string{"42"})
 	var ce *core.Error
 	if !errors.As(err, &ce) || ce.Code != core.CodeUsage {
-		t.Fatalf("short --sha must be a usage error, got %v", err)
+		t.Fatalf("want usage error, got %v", err)
+	}
+	for _, want := range []string{`"42"`, "--pr", "--run", "--sha"} {
+		if !strings.Contains(ce.Msg, want) {
+			t.Errorf("message %q does not mention %s", ce.Msg, want)
+		}
+	}
+}
+
+type fakeWaitResolver struct {
+	calls []string
+}
+
+func (f *fakeWaitResolver) Run(_ context.Context, id int64) (gh.RunSummary, error) {
+	f.calls = append(f.calls, fmt.Sprintf("run %d", id))
+	return gh.RunSummary{ID: id, HeadSHA: "runhead"}, nil
+}
+
+func (f *fakeWaitResolver) PullHeadSHA(_ context.Context, pr int) (string, error) {
+	f.calls = append(f.calls, fmt.Sprintf("pr %d", pr))
+	return "prhead", nil
+}
+
+func (f *fakeWaitResolver) ResolveCommit(_ context.Context, ref string) (string, error) {
+	f.calls = append(f.calls, "commit "+ref)
+	return "resolved", nil
+}
+
+func TestResolveWaitSHA(t *testing.T) {
+	const lower = "1c27b08e9d3a4f5061728394a5b6c7d8e9f00112"
+	cases := []struct {
+		name     string
+		run      int64
+		pr       int
+		sha      string
+		want     string
+		wantCall string // "" = no API call
+	}{
+		{"run reports the run's head", 7, 0, "", "runhead", "run 7"},
+		{"pr reports the pull request's head", 0, 42, "", "prhead", "pr 42"},
+		{"full sha needs no API call", 0, 0, strings.ToUpper(lower), lower, ""},
+		{"short sha goes through the commits API", 0, 0, "1c27b08", "resolved", "commit 1c27b08"},
+		{"branch goes through the commits API", 0, 0, "wo/topic", "resolved", "commit wo/topic"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withWaitFlags(t)
+			waitRun, waitPR, waitSHA = tc.run, tc.pr, tc.sha
+			f := &fakeWaitResolver{}
+			got, err := resolveWaitSHA(context.Background(), f, t.TempDir())
+			if err != nil {
+				t.Fatalf("resolveWaitSHA: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("sha = %q, want %q", got, tc.want)
+			}
+			if call := strings.Join(f.calls, ","); call != tc.wantCall {
+				t.Errorf("API calls = %q, want %q", call, tc.wantCall)
+			}
+		})
+	}
+}
+
+// gh spells the repository flag -R, and prq's handoff line is `cifail --run <id>
+// -R <repo>`: every command that takes --repo takes -R.
+func TestRepoFlagHasShorthandR(t *testing.T) {
+	root := newRootCmd()
+	cmds := map[string]*cobra.Command{"cifail": root}
+	for _, name := range []string{"wait", "flake", "delta"} {
+		c, _, err := root.Find([]string{name})
+		if err != nil {
+			t.Fatalf("find %s: %v", name, err)
+		}
+		cmds[name] = c
+	}
+	for name, c := range cmds {
+		f := c.Flags().ShorthandLookup("R")
+		if f == nil || f.Name != "repo" {
+			t.Errorf("%s: -R is not the shorthand of --repo", name)
+		}
 	}
 }
 
@@ -141,5 +254,5 @@ func withWaitFlags(t *testing.T) {
 func resetWaitFlags() {
 	waitBudget, waitContext = 4096, 3
 	waitTimeout, waitInterval = time.Minute, time.Second
-	waitSHA = ""
+	waitSHA, waitRun, waitPR = "", 0, 0
 }
