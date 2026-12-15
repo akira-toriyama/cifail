@@ -178,8 +178,12 @@ $ cifail wait --ndjson
 ```
 
 Flags: `--repo`/`-R`, `--pr`, `--sha`, `--run`, `--timeout` (default `30m`),
-`--interval` (default `10s`), `--budget-bytes`, `--context`, `--json`,
-`--ndjson`.
+`--interval`, `--budget-bytes`, `--context`, `--json`, `--ndjson`.
+
+Without `--interval`, `wait` polls every 10 seconds while the unfinished runs
+are under 2 minutes old, every 30 seconds until they are 10 minutes old, and
+once a minute after that. A long wait then costs about 60 GitHub API requests
+an hour. `--interval <d>` fixes the pause instead.
 
 Exit codes: `0` green (or no runs triggered) · `1` red (CI failed/cancelled — a
 shell `&&` chain stops here) · `124` not concluded (the conclusion is `pending`,

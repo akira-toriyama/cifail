@@ -67,7 +67,7 @@ func newWaitCmd() *cobra.Command {
 	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
 	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
 	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline for the runs to finish")
-	f.DurationVar(&waitInterval, "interval", wait.DefaultInterval, "how often to poll run status")
+	f.DurationVar(&waitInterval, "interval", 0, "pause between polls (default: 10s, then 30s once the runs are 2m old and 1m once they are 10m old)")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
 	f.BoolVar(&waitJSON, "json", false, "emit the verdict as pretty JSON instead of text")
@@ -95,8 +95,8 @@ func runWait(cmd *cobra.Command, args []string) error {
 	if waitTimeout <= 0 {
 		return core.Usagef("--timeout must be positive, got %s", waitTimeout)
 	}
-	if waitInterval <= 0 {
-		return core.Usagef("--interval must be positive, got %s", waitInterval)
+	if waitInterval < 0 {
+		return core.Usagef("--interval must not be negative, got %s", waitInterval)
 	}
 	if waitRun < 0 {
 		return core.Usagef("--run must be a workflow run id, got %d", waitRun)

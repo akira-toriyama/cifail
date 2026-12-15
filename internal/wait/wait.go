@@ -20,7 +20,6 @@ import (
 // Defaults the cli passes; tests pass their own.
 const (
 	DefaultTimeout      = 30 * time.Minute
-	DefaultInterval     = 10 * time.Second
 	DefaultMaxBlock     = 540 * time.Second // < the agent shell's 600s kill: return pending first
 	DefaultStartupGrace = 60 * time.Second  // no-runs-yet window before concluding no_runs
 )
@@ -73,7 +72,7 @@ type Clock interface {
 type Options struct {
 	SHA          string        // the commit the verdict reports; the Poller decides which runs
 	Timeout      time.Duration // overall deadline, from the earliest run's start
-	Interval     time.Duration
+	Interval     time.Duration // pause between polls; zero picks it by pollInterval
 	MaxBlock     time.Duration // per-invocation ceiling (shell-safety); returns pending
 	StartupGrace time.Duration
 }
@@ -131,9 +130,12 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 		if now.Sub(callStart) >= o.MaxBlock {
 			return pendingVerdict(o.SHA, "pending", runs, elapsedS(clk, earliestStart(runs))), nil
 		}
+		d := o.Interval
+		if d == 0 {
+			d = pollInterval(waitedFor(runs, callStart, now))
+		}
 		// Never sleep past the per-call ceiling, or a large --interval would let
 		// the shell's 600s kill land before we return pending.
-		d := o.Interval
 		if rem := o.MaxBlock - now.Sub(callStart); rem < d {
 			d = rem
 		}
@@ -141,6 +143,33 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 			return model.Verdict{}, err
 		}
 	}
+}
+
+// pollInterval is the pause before the next poll when the caller set none. It
+// widens with how long the wait has gone on, so a short CI is noticed within 10
+// seconds and a long wait costs about 60 requests an hour. At a fixed 10 seconds each
+// waiting session spent 360 an hour, and a few of them waiting on a runner queue
+// used up the account's 5000 REST requests an hour (2026-12-15).
+func pollInterval(waited time.Duration) time.Duration {
+	switch {
+	case waited < 2*time.Minute:
+		return 10 * time.Second
+	case waited < 10*time.Minute:
+		return 30 * time.Second
+	default:
+		return time.Minute
+	}
+}
+
+// waitedFor is how long the unfinished runs have been going. It is measured from
+// their start, not from this call's, so the call that resumes a pending wait
+// polls as slowly as the one before it ended. Before any run is listed it falls
+// back to the call's own start.
+func waitedFor(runs []RunState, callStart, now time.Time) time.Duration {
+	if s := earliestIncompleteStart(runs); !s.IsZero() {
+		return now.Sub(s)
+	}
+	return now.Sub(callStart)
 }
 
 func elapsedS(clk Clock, start time.Time) int {
