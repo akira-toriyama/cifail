@@ -39,8 +39,8 @@ internal/version      → build version/commit/date (ldflags-injected)
 
 `cifail --help` states the base codes to the user (`0` extracted · `1` no
 failing run · `2` usage · `3` API/IO · `130` interrupted) and the stderr error
-object, and each subcommand's `--help` states its own. `internal/core/errors.go`
-defines them. Change a code and the help text that states it together. The
+object, and `wait`, `flake` and `delta` state their own in their `--help`.
+`internal/core/errors.go` defines them. Change a code and the help text that states it together. The
 paragraphs below hold why each command maps its outcomes the way it does.
 
 The `wait` subcommand extends this with `124` (runs not concluded within the
