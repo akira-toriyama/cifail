@@ -126,8 +126,7 @@ matters most for `cifail wait`, which blocks for minutes.
 
 `git push && cifail wait` resolves the workflow runs of the pushed commit (HEAD
 by default), blocks until they finish, and prints a worst-of verdict. On red it
-embeds each failing step's budgeted excerpts — the same shape as the extract
-command, under `runs[].jobs`.
+embeds each failing step's budgeted excerpts.
 
 One flag names another target, and with `--repo` none of them needs a checkout:
 
@@ -140,9 +139,38 @@ One flag names another target, and with `--repo` none of them needs a checkout:
 `--run` is the handle for a run its head sha does not single out: a dispatched
 run or a rerun shares the sha with runs that finished earlier.
 
+The verdict is text. Line 1 is the conclusion, the run count, the seconds since
+the first run started, and the short sha. A run that failed or has not finished
+gets a block with its URL; every other run is named on one line per conclusion
+(`ci ×2` when two runs share a name).
+
 ```console
-$ git push && cifail wait --ndjson
-{"sha":"1c27b08","status":"completed","conclusion":"failure","elapsed_s":312,
+$ git push && cifail wait
+failure · 3 runs · 312s · 1c27b08
+failure: ci (push) https://github.com/owner/repo/actions/runs/42
+  job "build" step 5 "go test" (40 lines omitted)
+    failure internal/x.go:12: undefined: y
+    log line 40 (match):
+      --- FAIL: TestX
+          x_test.go:9: got 1
+success: lint, release
+budget: 5100 of 8192 bytes used, 40 log lines omitted (raise --budget-bytes for more)
+```
+
+A green verdict is two lines:
+
+```console
+$ cifail wait --pr 42
+success · 3 runs · 156s · 1c27b08
+success: ci, lint, release
+```
+
+`--json` prints the same verdict as pretty JSON and `--ndjson` as one line. The
+failing steps sit under `runs[].jobs`, in the shape the extract command prints:
+
+```console
+$ cifail wait --ndjson
+{"sha":"1c27b08…","status":"completed","conclusion":"failure","elapsed_s":312,
  "runs":[{"id":42,"name":"ci","status":"completed","conclusion":"failure",
           "jobs":[{"name":"build","failed_steps":[{"name":"go test",
                    "excerpts":[{"start_line":40,"reason":"match","lines":["--- FAIL ..."]}]}]}]}],
@@ -150,19 +178,20 @@ $ git push && cifail wait --ndjson
 ```
 
 Flags: `--repo`/`-R`, `--pr`, `--sha`, `--run`, `--timeout` (default `30m`),
-`--interval` (default `10s`), `--budget-bytes`, `--context`, `--ndjson`.
+`--interval` (default `10s`), `--budget-bytes`, `--context`, `--json`,
+`--ndjson`.
 
 Exit codes: `0` green (or no runs triggered) · `1` red (CI failed/cancelled — a
-shell `&&` chain stops here) · `124` not concluded (`conclusion` is `pending`,
+shell `&&` chain stops here) · `124` not concluded (the conclusion is `pending`,
 re-run the same command to resume, or `timed_out`) · `2` usage · `3` API/IO ·
-`130` interrupted (Ctrl-C). The verdict goes to stdout as pure JSON on `0`/`1`/
-`124` (even though `1`/`124` are nonzero); `2`/`3` use the stderr error envelope,
-and `130` prints nothing.
+`130` interrupted (Ctrl-C). The verdict goes to stdout on `0`/`1`/`124` (even
+though `1`/`124` are nonzero); `2`/`3` use the stderr error envelope, and `130`
+prints nothing.
 
 A single call blocks at most ~9 minutes (under an agent shell's process limit);
 for longer runs it returns `pending` and you re-run `cifail wait` to continue —
-`elapsed_s` is measured from the run's start, so it stays accurate across
-re-runs.
+the elapsed seconds are measured from the run's start, so they stay accurate
+across re-runs.
 
 ## `cifail flake` — rerun or debug?
 

@@ -8,7 +8,8 @@ and why). This file is the working contract for editing it.
 
 ```
 cmd/cifail            → os.Exit(cli.Execute())
-internal/cli          → cobra adapter: flags, exit-code contract, JSON output
+internal/cli          → cobra adapter: flags, exit-code contract, JSON output,
+                        and the text form of wait's verdict (waittext.go)
 internal/collect      → orchestrates gh → extract → model.Result
 internal/gh           → GitHub REST (reuses `gh auth token`); resolve run, jobs,
                         annotations, log archive, runs-for-sha, all-jobs/attempt-
@@ -41,10 +42,16 @@ Non-zero exits print `{"error":{"code","message"}}` to **stderr**; stdout stays
 pure JSON.
 
 The `wait` subcommand extends this with `124` (runs not concluded within the
-call/deadline — the JSON `conclusion` says `pending`=re-run vs `timed_out`); in
+call/deadline — the conclusion says `pending`=re-run vs `timed_out`); in
 `wait`, `1` means the CI run went red (failure/cancelled). `wait` writes its
 verdict to **stdout** even on a nonzero exit (no stderr envelope) via
 `core.Error.Silent`.
+
+`wait` is the one command whose default output is text, not JSON. Its caller
+reads the verdict and acts on it, and the JSON form has to be reshaped before it
+can be read. `--json` / `--ndjson` print the `model.Verdict` unchanged. The text
+is an interface: `internal/cli/waittext_test.go` pins it line by line, so change
+the two together.
 
 The `flake` subcommand keeps the base contract and maps **both** verdicts
 (`likely_flaky` and `insufficient_evidence`) to `0` — a produced judgement is a

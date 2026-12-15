@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ var (
 	waitInterval time.Duration
 	waitBudget   int
 	waitContext  int
+	waitJSON     bool
 	waitNDJSON   bool
 )
 
@@ -33,8 +35,11 @@ func newWaitCmd() *cobra.Command {
 		Short: "Block until the current commit's CI runs finish, then print a verdict",
 		Long: "wait resolves the workflow runs of a commit (HEAD by default), blocks until\n" +
 			"they finish, and prints a worst-of verdict — embedding each failing step's\n" +
-			"budgeted excerpts when red. Exit: 0 green, 1 red, 124 not-concluded (the JSON\n" +
+			"budgeted excerpts when red. Exit: 0 green, 1 red, 124 not-concluded (the\n" +
 			"conclusion says pending=re-run or timed_out), 2 usage, 3 API/IO.\n\n" +
+			"The verdict is text: line 1 is the conclusion, then one block per run that\n" +
+			"failed or has not finished, then one line per other conclusion naming its\n" +
+			"runs. --json and --ndjson print the same verdict as JSON.\n\n" +
 			"Name another target with one of --pr <n> (the pull request's head commit),\n" +
 			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
 			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
@@ -49,7 +54,7 @@ func newWaitCmd() *cobra.Command {
 			"  cifail wait --pr 42 -R owner/repo\n\n" +
 			"  # one run by id: a dispatched workflow, a rerun, a release\n" +
 			"  cifail wait --run 28083877791 -R owner/repo\n\n" +
-			"  # a longer deadline and a tighter budget, compact JSON\n" +
+			"  # a longer deadline and a tighter budget, as compact JSON\n" +
 			"  cifail wait --timeout 20m --budget-bytes 4096 --ndjson",
 		Args:          waitArgs,
 		SilenceUsage:  true,
@@ -65,7 +70,8 @@ func newWaitCmd() *cobra.Command {
 	f.DurationVar(&waitInterval, "interval", wait.DefaultInterval, "how often to poll run status")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
-	f.BoolVar(&waitNDJSON, "ndjson", false, "emit compact single-line JSON instead of pretty JSON")
+	f.BoolVar(&waitJSON, "json", false, "emit the verdict as pretty JSON instead of text")
+	f.BoolVar(&waitNDJSON, "ndjson", false, "emit the verdict as compact single-line JSON instead of text")
 	return cmd
 }
 
@@ -131,10 +137,13 @@ func runWait(cmd *cobra.Command, args []string) error {
 		return interruptOr(ctx, err)
 	}
 
-	if waitNDJSON {
+	switch {
+	case waitNDJSON:
 		printCompact(v)
-	} else {
+	case waitJSON:
 		printPretty(v)
+	default:
+		fmt.Fprint(out, verdictText(v))
 	}
 	if code := wait.ExitCode(v); code != core.CodeOK {
 		return &core.Error{Code: code, Silent: true}

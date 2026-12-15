@@ -255,4 +255,5 @@ func resetWaitFlags() {
 	waitBudget, waitContext = 4096, 3
 	waitTimeout, waitInterval = time.Minute, time.Second
 	waitSHA, waitRun, waitPR = "", 0, 0
+	waitJSON, waitNDJSON = false, false
 }
