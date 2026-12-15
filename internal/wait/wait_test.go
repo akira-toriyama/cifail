@@ -45,7 +45,7 @@ type fakePoller struct {
 	pollErr  error
 }
 
-func (p *fakePoller) RunsForSHA(context.Context, string) ([]RunState, error) {
+func (p *fakePoller) Runs(context.Context) ([]RunState, error) {
 	if p.pollErr != nil {
 		return nil, p.pollErr
 	}

@@ -18,6 +18,8 @@ import (
 var (
 	waitRepo     string
 	waitSHA      string
+	waitRun      int64
+	waitPR       int
 	waitTimeout  time.Duration
 	waitInterval time.Duration
 	waitBudget   int
@@ -33,28 +35,48 @@ func newWaitCmd() *cobra.Command {
 			"they finish, and prints a worst-of verdict — embedding each failing step's\n" +
 			"budgeted excerpts when red. Exit: 0 green, 1 red, 124 not-concluded (the JSON\n" +
 			"conclusion says pending=re-run or timed_out), 2 usage, 3 API/IO.\n\n" +
+			"Name another target with one of --pr <n> (the pull request's head commit),\n" +
+			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
+			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
+			"of the three needs a checkout.\n\n" +
 			"A single call blocks at most ~9m (under the agent shell's limit); if CI is\n" +
 			"still running it prints conclusion=pending and exits 124 — re-run the same\n" +
 			"command to resume (elapsed is measured from the run's start, so it stays\n" +
 			"accurate across re-runs).",
 		Example: "  # push, then block until CI concludes\n" +
 			"  git push && cifail wait\n\n" +
+			"  # a pull request by number, from any directory\n" +
+			"  cifail wait --pr 42 -R owner/repo\n\n" +
+			"  # one run by id: a dispatched workflow, a rerun, a release\n" +
+			"  cifail wait --run 28083877791 -R owner/repo\n\n" +
 			"  # a longer deadline and a tighter budget, compact JSON\n" +
 			"  cifail wait --timeout 20m --budget-bytes 4096 --ndjson",
-		Args:          cobra.NoArgs,
+		Args:          waitArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE:          runWait,
 	}
 	f := cmd.Flags()
-	f.StringVar(&waitRepo, "repo", "", "target repository as owner/repo (default: the git origin of the working dir)")
-	f.StringVar(&waitSHA, "sha", "", "full commit sha to wait on (default: HEAD of the working dir)")
+	f.StringVarP(&waitRepo, "repo", "R", "", "target repository as owner/repo (default: the git origin of the working dir)")
+	f.StringVar(&waitSHA, "sha", "", "commit to wait on: a full or short sha, a branch or a tag (default: HEAD of the working dir)")
+	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
+	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
 	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline for the runs to finish")
 	f.DurationVar(&waitInterval, "interval", wait.DefaultInterval, "how often to poll run status")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
 	f.BoolVar(&waitNDJSON, "ndjson", false, "emit compact single-line JSON instead of pretty JSON")
 	return cmd
+}
+
+// waitArgs rejects a positional argument with the flags that name a target. A
+// bare number is how a caller guesses "wait on PR 42"; cobra's own message for
+// it (unknown command "42") names neither flag.
+func waitArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return core.Usagef("wait takes no positional argument, got %q: name the target with --pr <n>, --run <id> or --sha <ref>", args[0])
+	}
+	return nil
 }
 
 func runWait(cmd *cobra.Command, args []string) error {
@@ -70,16 +92,14 @@ func runWait(cmd *cobra.Command, args []string) error {
 	if waitInterval <= 0 {
 		return core.Usagef("--interval must be positive, got %s", waitInterval)
 	}
-	// GitHub's head_sha run filter matches only the full 40-char LOWERCASE sha: a
-	// short one silently returns zero runs (a false green), and an uppercase one
-	// is likewise unmatched — so validate the length/hex AND canonicalize to
-	// lowercase before the query.
-	if waitSHA != "" {
-		norm, ok := normalizeSHA(waitSHA)
-		if !ok {
-			return core.Usagef("--sha must be a full 40-character commit sha, got %q (omit --sha to use HEAD)", waitSHA)
-		}
-		waitSHA = norm
+	if waitRun < 0 {
+		return core.Usagef("--run must be a workflow run id, got %d", waitRun)
+	}
+	if waitPR < 0 {
+		return core.Usagef("--pr must be a pull request number, got %d", waitPR)
+	}
+	if n := countSet(waitRun != 0, waitPR != 0, waitSHA != ""); n > 1 {
+		return core.Usagef("--run, --pr and --sha each name the target: pass at most one")
 	}
 	ctx := cmd.Context()
 
@@ -91,13 +111,11 @@ func runWait(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return interruptOr(ctx, err)
 	}
-	sha := waitSHA
-	if sha == "" {
-		if sha, err = gh.CurrentSHA(ctx, dir); err != nil {
-			return interruptOr(ctx, err)
-		}
-	}
 	client, err := gh.NewClient(ctx, owner, repo)
+	if err != nil {
+		return interruptOr(ctx, err)
+	}
+	sha, err := resolveWaitSHA(ctx, client, dir)
 	if err != nil {
 		return interruptOr(ctx, err)
 	}
@@ -105,7 +123,7 @@ func runWait(cmd *cobra.Command, args []string) error {
 	cfg.BudgetBytes = waitBudget
 	cfg.Context = waitContext
 
-	v, err := wait.Run(ctx, waitPoller{client, cfg}, realClock{}, wait.Options{
+	v, err := wait.Run(ctx, waitPoller{c: client, cfg: cfg, sha: sha, runID: waitRun}, realClock{}, wait.Options{
 		SHA: sha, Timeout: waitTimeout, Interval: waitInterval,
 		MaxBlock: wait.DefaultMaxBlock, StartupGrace: wait.DefaultStartupGrace,
 	})
@@ -124,14 +142,63 @@ func runWait(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// waitPoller adapts the gh client + extract config to wait.Poller.
-type waitPoller struct {
-	c   *gh.Client
-	cfg extract.Config
+// waitResolver is the gh IO resolveWaitSHA needs, so the flag-to-target mapping
+// is tested without a network.
+type waitResolver interface {
+	Run(ctx context.Context, runID int64) (gh.RunSummary, error)
+	PullHeadSHA(ctx context.Context, pr int) (string, error)
+	ResolveCommit(ctx context.Context, ref string) (string, error)
 }
 
-func (p waitPoller) RunsForSHA(ctx context.Context, sha string) ([]wait.RunState, error) {
-	runs, err := p.c.RunsForSHA(ctx, sha)
+// resolveWaitSHA maps the target flags to the full commit sha the verdict
+// reports: the run's head for --run, the pull request's head for --pr, --sha
+// resolved, or HEAD of dir.
+//
+// GitHub's head_sha run filter matches only the full 40-char LOWERCASE sha: a
+// short one silently returns zero runs (a false green) and an uppercase one is
+// likewise unmatched. So a full sha is canonicalized to lowercase, and anything
+// else goes through the commits API, which returns the canonical form.
+func resolveWaitSHA(ctx context.Context, r waitResolver, dir string) (string, error) {
+	switch {
+	case waitRun != 0:
+		run, err := r.Run(ctx, waitRun)
+		if err != nil {
+			return "", err
+		}
+		return run.HeadSHA, nil
+	case waitPR != 0:
+		return r.PullHeadSHA(ctx, waitPR)
+	case waitSHA != "":
+		if norm, ok := normalizeSHA(waitSHA); ok {
+			return norm, nil
+		}
+		return r.ResolveCommit(ctx, waitSHA)
+	default:
+		return gh.CurrentSHA(ctx, dir)
+	}
+}
+
+func countSet(flags ...bool) int {
+	n := 0
+	for _, set := range flags {
+		if set {
+			n++
+		}
+	}
+	return n
+}
+
+// waitPoller adapts the gh client + extract config to wait.Poller. runID picks
+// the one-run target; otherwise it polls every run of sha.
+type waitPoller struct {
+	c     *gh.Client
+	cfg   extract.Config
+	sha   string
+	runID int64
+}
+
+func (p waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
+	runs, err := p.runs(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -143,14 +210,23 @@ func (p waitPoller) RunsForSHA(ctx context.Context, sha string) ([]wait.RunState
 	return states, nil
 }
 
+func (p waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {
+	if p.runID == 0 {
+		return p.c.RunsForSHA(ctx, p.sha)
+	}
+	run, err := p.c.Run(ctx, p.runID)
+	if err != nil {
+		return nil, err
+	}
+	return []gh.RunSummary{run}, nil
+}
+
 func (p waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, error) {
 	return collect.Collect(ctx, p.c, gh.Target{RunID: runID}, p.cfg)
 }
 
-// normalizeSHA validates s is a full 40-character hex commit sha and returns it
-// lowercased. GitHub's head_sha run filter matches only the lowercase form, so
-// an accepted uppercase sha must be canonicalized or it reads as no_runs — a
-// false green the length check alone wouldn't catch.
+// normalizeSHA reports whether s is a full 40-character hex commit sha and
+// returns it lowercased (see resolveWaitSHA for why the case matters).
 func normalizeSHA(s string) (string, bool) {
 	if !isFullSHA(s) {
 		return "", false

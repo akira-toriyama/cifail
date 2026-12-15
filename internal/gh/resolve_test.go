@@ -104,3 +104,78 @@ func TestResolveRunZeroTargetIsUsage(t *testing.T) {
 		t.Fatalf("err = %v, want a CodeUsage error", err)
 	}
 }
+
+func TestRunByID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/actions/runs/42") {
+			t.Errorf("path = %q, want .../actions/runs/42", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":42,"name":"release","status":"in_progress","conclusion":null,"event":"workflow_dispatch","head_sha":"abc","html_url":"h"}`)
+	}))
+	defer srv.Close()
+
+	run, err := testClient(srv).Run(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if run.ID != 42 || run.Status != "in_progress" || run.HeadSHA != "abc" || run.Event != "workflow_dispatch" {
+		t.Errorf("unexpected run: %+v", run)
+	}
+}
+
+func TestPullHeadSHA(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/pulls/9") {
+			t.Errorf("path = %q, want .../pulls/9", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"head":{"sha":"feedface","ref":"feature"}}`)
+	}))
+	defer srv.Close()
+
+	sha, err := testClient(srv).PullHeadSHA(context.Background(), 9)
+	if err != nil || sha != "feedface" {
+		t.Fatalf("PullHeadSHA = (%q, %v), want feedface", sha, err)
+	}
+}
+
+// A branch name keeps its slashes in the path; only each segment is escaped.
+func TestResolveCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.EscapedPath(), "/commits/wo/a%20b") {
+			t.Errorf("path = %q, want .../commits/wo/a%%20b", r.URL.EscapedPath())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"sha":"1c27b08e9d3a4f5061728394a5b6c7d8e9f00112"}`)
+	}))
+	defer srv.Close()
+
+	sha, err := testClient(srv).ResolveCommit(context.Background(), "wo/a b")
+	if err != nil || sha != "1c27b08e9d3a4f5061728394a5b6c7d8e9f00112" {
+		t.Fatalf("ResolveCommit = (%q, %v)", sha, err)
+	}
+}
+
+// A ref GitHub does not know is bad input (exit 2), whichever of the two
+// statuses GitHub answers with; any other status stays an API error (exit 3).
+func TestResolveCommitUnknownRef(t *testing.T) {
+	cases := []struct {
+		status int
+		want   core.Code
+	}{
+		{http.StatusUnprocessableEntity, core.CodeUsage},
+		{http.StatusNotFound, core.CodeUsage},
+		{http.StatusInternalServerError, core.CodeAPI},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		_, err := testClient(srv).ResolveCommit(context.Background(), "nope")
+		srv.Close()
+		if ce := core.AsError(err); ce == nil || ce.Code != tc.want {
+			t.Errorf("status %d: err = %v, want code %d", tc.status, err, tc.want)
+		}
+	}
+}

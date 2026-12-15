@@ -1,5 +1,5 @@
-// Package wait blocks until a commit's GitHub Actions workflow runs finish, then
-// assembles a worst-of Verdict — embedding failed-step excerpts (via the existing
+// Package wait blocks until a commit's GitHub Actions workflow runs (or one run
+// named by id) finish, then assembles a worst-of Verdict — embedding failed-step excerpts (via the existing
 // extract pipeline) when red. It owns no IO: a Poller (gh-backed) and a Clock are
 // injected, so the poll / timeout / resume / aggregation logic is unit-tested with
 // fakes. A ctx threads through the poll loop and the injected Clock so an interrupt
@@ -37,7 +37,9 @@ type RunState struct {
 
 // Poller is the IO wait depends on, satisfied by a gh-backed adapter in cli.
 type Poller interface {
-	RunsForSHA(ctx context.Context, sha string) ([]RunState, error)
+	// Runs returns the current snapshot of the runs being waited on: every run
+	// of a commit, or the one run `wait --run` names. The adapter owns which.
+	Runs(ctx context.Context) ([]RunState, error)
 	Excerpts(ctx context.Context, runID int64) (*model.Result, error) // failing-run jobs + budget
 }
 
@@ -51,14 +53,14 @@ type Clock interface {
 
 // Options configures one wait invocation.
 type Options struct {
-	SHA          string
+	SHA          string        // the commit the verdict reports; the Poller decides which runs
 	Timeout      time.Duration // overall deadline, from the earliest run's start
 	Interval     time.Duration
 	MaxBlock     time.Duration // per-invocation ceiling (shell-safety); returns pending
 	StartupGrace time.Duration
 }
 
-// Run polls the sha's runs until terminal, the deadline, or the per-call ceiling,
+// Run polls the Poller's runs until terminal, the deadline, or the per-call ceiling,
 // and returns the assembled Verdict. Poller (API/IO) errors propagate unchanged.
 // On a Ctrl-C it returns a cancellation error — ctx.Err() from the loop guard or
 // the sleep, or the poller's own context-canceled error if the interrupt lands
@@ -70,7 +72,7 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 		if err := ctx.Err(); err != nil {
 			return model.Verdict{}, err
 		}
-		runs, err := p.RunsForSHA(ctx, o.SHA)
+		runs, err := p.Runs(ctx)
 		if err != nil {
 			return model.Verdict{}, err
 		}

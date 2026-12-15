@@ -94,7 +94,7 @@ func newRootCmd() *cobra.Command {
 	root.SetVersionTemplate("cifail {{.Version}}\n")
 
 	f := root.Flags()
-	f.StringVar(&flagRepo, "repo", "", "target repository as owner/repo (default: the git origin of the working dir)")
+	f.StringVarP(&flagRepo, "repo", "R", "", "target repository as owner/repo (default: the git origin of the working dir)")
 	f.IntVar(&flagPR, "pr", 0, "inspect the latest failing run for this pull request number")
 	f.StringVar(&flagBranch, "branch", "", "inspect the latest failing run for this branch (default: the current branch)")
 	f.Int64Var(&flagRun, "run", 0, "inspect this specific workflow run id")

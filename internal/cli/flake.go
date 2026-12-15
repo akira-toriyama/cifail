@@ -45,7 +45,7 @@ func newFlakeCmd() *cobra.Command {
 		RunE:          runFlake,
 	}
 	f := cmd.Flags()
-	f.StringVar(&flakeRepo, "repo", "", "target repository as owner/repo (default: the git origin of the working dir)")
+	f.StringVarP(&flakeRepo, "repo", "R", "", "target repository as owner/repo (default: the git origin of the working dir)")
 	f.IntVar(&flakePR, "pr", 0, "judge the latest failing run for this pull request number (instead of a run-id)")
 	f.IntVar(&flakeBranchWindow, "branch-window", flake.DefaultBranchWindow, "how many recent branch runs to sample for the base rate")
 	f.IntVar(&flakeMaxSiblings, "max-siblings", flake.DefaultMaxSiblings, "cap on same-sha sibling runs inspected")

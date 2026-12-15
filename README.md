@@ -75,7 +75,7 @@ cifail --ndjson                               # compact single-line JSON
 
 | Flag             | Default            | Meaning                                             |
 | ---------------- | ------------------ | --------------------------------------------------- |
-| `--repo`         | git origin of cwd  | target repository as `owner/repo`                   |
+| `--repo`, `-R`   | git origin of cwd  | target repository as `owner/repo`                   |
 | `--pr`           | —                  | latest failing run for this PR number               |
 | `--branch`       | current branch     | latest failing run for this branch                  |
 | `--run`          | —                  | a specific workflow run id                          |
@@ -125,9 +125,20 @@ matters most for `cifail wait`, which blocks for minutes.
 ## `cifail wait` — block until CI concludes
 
 `git push && cifail wait` resolves the workflow runs of the pushed commit (HEAD
-by default; `--sha` to override), blocks until they finish, and prints a
-worst-of verdict. On red it embeds each failing step's budgeted excerpts — the
-same shape as the extract command, under `runs[].jobs`.
+by default), blocks until they finish, and prints a worst-of verdict. On red it
+embeds each failing step's budgeted excerpts — the same shape as the extract
+command, under `runs[].jobs`.
+
+One flag names another target, and with `--repo` none of them needs a checkout:
+
+| Flag          | Waits on                                                              |
+| ------------- | --------------------------------------------------------------------- |
+| `--pr <n>`    | every run of the pull request's head commit                           |
+| `--sha <ref>` | every run of that commit: a full or short sha, a branch or a tag      |
+| `--run <id>`  | that one run: a `workflow_dispatch` run, a rerun, a release run       |
+
+`--run` is the handle for a run its head sha does not single out: a dispatched
+run or a rerun shares the sha with runs that finished earlier.
 
 ```console
 $ git push && cifail wait --ndjson
@@ -138,7 +149,7 @@ $ git push && cifail wait --ndjson
  "budget":{"limit_bytes":8192,"used_bytes":5100,"omitted_lines":40}}
 ```
 
-Flags: `--repo`, `--sha` (default: HEAD of cwd), `--timeout` (default `30m`),
+Flags: `--repo`/`-R`, `--pr`, `--sha`, `--run`, `--timeout` (default `30m`),
 `--interval` (default `10s`), `--budget-bytes`, `--context`, `--ndjson`.
 
 Exit codes: `0` green (or no runs triggered) · `1` red (CI failed/cancelled — a
@@ -182,7 +193,7 @@ verdict is `insufficient_evidence` — the branch **base rate** is reported for
 calibration but never escalates the verdict, and `runs_examined` / `window` tell
 the agent how much history actually backed the call.
 
-Flags: `--repo`, `--pr <n>` (instead of a run-id), `--branch-window` (default
+Flags: `--repo`/`-R`, `--pr <n>` (instead of a run-id), `--branch-window` (default
 `20`, recent branch runs sampled for the base rate), `--max-siblings` (default
 `10`), `--ndjson`.
 
@@ -211,7 +222,7 @@ $ cifail delta 28083877791 --ndjson
 
 Flags: a positional run-id, `--pr N`, or `--branch B` pick the failing run
 (default: the newest failing run on the current branch); `--repo owner/repo`
-overrides the origin-derived repository; `--budget-bytes` bounds the
+(or `-R`) overrides the origin-derived repository; `--budget-bytes` bounds the
 variable-length lists (default 4096, trimmed highest-signal-first with the
 drop count in `budget.omitted_items`); `--ndjson` emits compact JSON.
 

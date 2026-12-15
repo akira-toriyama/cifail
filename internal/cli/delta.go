@@ -46,7 +46,7 @@ func newDeltaCmd() *cobra.Command {
 		RunE:          runDelta,
 	}
 	f := cmd.Flags()
-	f.StringVar(&deltaRepo, "repo", "", "target repository as owner/repo (default: the git origin of the working dir)")
+	f.StringVarP(&deltaRepo, "repo", "R", "", "target repository as owner/repo (default: the git origin of the working dir)")
 	f.IntVar(&deltaPR, "pr", 0, "diff the latest failing run for this pull request number")
 	f.StringVar(&deltaBranch, "branch", "", "diff the latest failing run on this branch (default: the current branch)")
 	f.IntVar(&deltaBudget, "budget-bytes", delta.DefaultBudgetBytes, "hard byte budget for the report's variable-length lists")
