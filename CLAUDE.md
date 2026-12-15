@@ -47,6 +47,14 @@ call/deadline — the conclusion says `pending`=re-run vs `timed_out`); in
 verdict to **stdout** even on a nonzero exit (no stderr envelope) via
 `core.Error.Silent`.
 
+`wait` does not trust the run list alone to end a wait. The list filtered by
+`head_sha` can omit a queued run of the commit (measured once: chord pull
+request 245, 2026-12-07), which read as green. When every listed run has
+completed, `wait.Run` asks the Poller for the commit's GitHub Actions check
+suites and treats a suite with no listed run as an unfinished or failed run
+(`RunState.Unlisted`). Only the `github-actions` app's suites count: another
+app's suite can stay queued for good.
+
 `wait` is the one command whose default output is text, not JSON. Its caller
 reads the verdict and acts on it, and the JSON form has to be reshaped before it
 can be read. `--json` / `--ndjson` print the `model.Verdict` unchanged. The text

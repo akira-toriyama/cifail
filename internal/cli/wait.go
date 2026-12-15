@@ -213,10 +213,27 @@ func (p waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
 	}
 	states := make([]wait.RunState, len(runs))
 	for i, r := range runs {
-		states[i] = wait.RunState{ID: r.ID, Name: r.Name, Status: r.Status,
+		states[i] = wait.RunState{ID: r.ID, CheckSuiteID: r.CheckSuiteID, Name: r.Name, Status: r.Status,
 			Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
 	}
 	return states, nil
+}
+
+// Suites is nil for --run: that target is one run by id, so a run missing from
+// the commit's run list is not its concern.
+func (p waitPoller) Suites(ctx context.Context) ([]wait.Suite, error) {
+	if p.runID != 0 {
+		return nil, nil
+	}
+	suites, err := p.c.ActionsSuites(ctx, p.sha)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]wait.Suite, len(suites))
+	for i, s := range suites {
+		out[i] = wait.Suite{ID: s.ID, Status: s.Status, Conclusion: s.Conclusion, CreatedAt: s.CreatedAt, HTMLURL: s.HTMLURL}
+	}
+	return out, nil
 }
 
 func (p waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {

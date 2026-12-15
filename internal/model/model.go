@@ -103,6 +103,10 @@ type Verdict struct {
 
 // RunOutcome summarises one workflow run in a Verdict. Jobs is populated only for
 // a failing run (conclusion=="failure"), reusing the extract-mode Job shape.
+//
+// Unlisted marks a run known only through its check suite: the run list did not
+// return it, so it has no id (0), no name of its own and no logs, and HTMLURL
+// opens the commit's checks page instead of the run.
 type RunOutcome struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
@@ -110,5 +114,6 @@ type RunOutcome struct {
 	Conclusion string `json:"conclusion"`
 	Event      string `json:"event,omitempty"`
 	HTMLURL    string `json:"html_url,omitempty"`
+	Unlisted   bool   `json:"unlisted,omitempty"`
 	Jobs       []Job  `json:"jobs,omitempty"`
 }

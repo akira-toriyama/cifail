@@ -2,7 +2,6 @@ package gh
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -26,6 +25,7 @@ type Target struct {
 type apiRun struct {
 	ID           int64     `json:"id"`
 	WorkflowID   int64     `json:"workflow_id"`
+	CheckSuiteID int64     `json:"check_suite_id"`
 	Name         string    `json:"name"`
 	Status       string    `json:"status"`
 	Conclusion   string    `json:"conclusion"`
@@ -101,28 +101,15 @@ func (c *Client) ResolveCommit(ctx context.Context, ref string) (string, error) 
 	for i, seg := range segs {
 		segs[i] = url.PathEscape(seg)
 	}
-	path := c.repoPath("/commits/" + strings.Join(segs, "/"))
-	req, err := c.newRequest(ctx, path)
-	if err != nil {
-		return "", err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", core.APIf("GET %s: %v", path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound, http.StatusUnprocessableEntity:
-		return "", core.Usagef("%q does not name a commit in %s/%s", ref, c.Owner, c.Repo)
-	default:
-		return "", c.statusError(path, resp)
-	}
 	var commit struct {
 		SHA string `json:"sha"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&commit); err != nil {
-		return "", core.APIf("decode %s: %v", path, err)
+	status, err := c.getJSONStatus(ctx, c.repoPath("/commits/"+strings.Join(segs, "/")), &commit)
+	if status == http.StatusNotFound || status == http.StatusUnprocessableEntity {
+		return "", core.Usagef("%q does not name a commit in %s/%s", ref, c.Owner, c.Repo)
+	}
+	if err != nil {
+		return "", err
 	}
 	if commit.SHA == "" {
 		return "", core.APIf("commit %q has no sha", ref)
@@ -165,14 +152,15 @@ func toRun(r apiRun) model.Run {
 // (BranchRuns, RunsForSHA, LastGreenRun) from drifting field-by-field.
 func toRunSummary(r apiRun) RunSummary {
 	return RunSummary{
-		ID:         r.ID,
-		WorkflowID: r.WorkflowID,
-		Name:       r.Name,
-		Status:     r.Status,
-		Conclusion: r.Conclusion,
-		Event:      r.Event,
-		HTMLURL:    r.HTMLURL,
-		StartedAt:  r.RunStartedAt,
-		HeadSHA:    r.HeadSHA,
+		ID:           r.ID,
+		WorkflowID:   r.WorkflowID,
+		CheckSuiteID: r.CheckSuiteID,
+		Name:         r.Name,
+		Status:       r.Status,
+		Conclusion:   r.Conclusion,
+		Event:        r.Event,
+		HTMLURL:      r.HTMLURL,
+		StartedAt:    r.RunStartedAt,
+		HeadSHA:      r.HeadSHA,
 	}
 }
