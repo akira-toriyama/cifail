@@ -43,6 +43,28 @@ type fakePoller struct {
 	i        int
 	excerpts map[int64]*model.Result
 	pollErr  error
+	// suites is scripted per Suites call (last entry repeats); nil = no suites.
+	suites     [][]Suite
+	si         int
+	suiteCalls int
+	suiteErr   error
+	// excerptCalls records the run ids Excerpts was asked for.
+	excerptCalls []int64
+}
+
+func (p *fakePoller) Suites(context.Context) ([]Suite, error) {
+	p.suiteCalls++
+	if p.suiteErr != nil {
+		return nil, p.suiteErr
+	}
+	if len(p.suites) == 0 {
+		return nil, nil
+	}
+	s := p.suites[p.si]
+	if p.si < len(p.suites)-1 {
+		p.si++
+	}
+	return s, nil
 }
 
 func (p *fakePoller) Runs(context.Context) ([]RunState, error) {
@@ -56,6 +78,7 @@ func (p *fakePoller) Runs(context.Context) ([]RunState, error) {
 	return r, nil
 }
 func (p *fakePoller) Excerpts(_ context.Context, id int64) (*model.Result, error) {
+	p.excerptCalls = append(p.excerptCalls, id)
 	return p.excerpts[id], nil
 }
 
@@ -320,5 +343,129 @@ func TestCancelledDuringSleepReturnsCtxErr(t *testing.T) {
 	_, err := Run(ctx, p, clk, opts())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func inSuite(r RunState, suite int64) RunState {
+	r.CheckSuiteID = suite
+	return r
+}
+
+func suite(id int64, status, concl string) Suite {
+	return Suite{ID: id, Status: status, Conclusion: concl, CreatedAt: epoch, HTMLURL: "checks"}
+}
+
+// The false green this guards against: every listed run is green while a queued
+// run of the same commit is missing from the list. The suite with no listed run
+// keeps the verdict open, and the run counts once the list shows it.
+func TestUnlistedSuiteBlocksGreenUntilItsRunIsListed(t *testing.T) {
+	green := inSuite(completed(1, "lint", "success"), 10)
+	p := &fakePoller{
+		polls: [][]RunState{{green}, {green}, {green, inSuite(completed(2, "build", "success"), 20)}},
+		suites: [][]Suite{
+			{suite(10, "completed", "success"), suite(20, "queued", "")},
+			{suite(10, "completed", "success"), suite(20, "in_progress", "")},
+			{suite(10, "completed", "success"), suite(20, "completed", "success")},
+		},
+	}
+	v, err := Run(context.Background(), p, newClock(), opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "success" || len(v.Runs) != 2 || v.Note != "" {
+		t.Fatalf("want success over the 2 listed runs with no note, got %+v", v)
+	}
+	if p.suiteCalls != 3 {
+		t.Errorf("suite calls = %d, want 3 (one per poll whose listed runs had all completed)", p.suiteCalls)
+	}
+}
+
+// When the call ends first, the verdict names the unlisted run and says why it
+// has no id.
+func TestUnlistedSuiteIsReportedAsPending(t *testing.T) {
+	o := opts()
+	o.MaxBlock = 30 * time.Second
+	p := &fakePoller{
+		polls:  [][]RunState{{inSuite(completed(1, "lint", "success"), 10)}},
+		suites: [][]Suite{{suite(10, "completed", "success"), suite(20, "queued", "")}},
+	}
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" || ExitCode(v) != core.CodeNotConcluded {
+		t.Fatalf("want pending/124, got %+v (exit %d)", v, ExitCode(v))
+	}
+	if len(v.Runs) != 2 {
+		t.Fatalf("want the listed run and the unlisted one, got %+v", v.Runs)
+	}
+	u := v.Runs[1]
+	if !u.Unlisted || u.ID != 0 || u.Status != "queued" || u.HTMLURL != "checks" || !strings.Contains(u.Name, "check suite 20") {
+		t.Errorf("unlisted run = %+v", u)
+	}
+	if !strings.Contains(v.Note, "run list did not return 1 run") {
+		t.Errorf("note = %q", v.Note)
+	}
+}
+
+// An empty run list is not "nothing triggered" while a suite exists: the grace
+// window must not end in no_runs (exit 0).
+func TestEmptyRunListWithSuiteIsNotNoRuns(t *testing.T) {
+	o := opts()
+	o.StartupGrace = 30 * time.Second
+	o.MaxBlock = 100 * time.Second
+	p := &fakePoller{polls: [][]RunState{{}}, suites: [][]Suite{{suite(20, "queued", "")}}}
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" {
+		t.Fatalf("want pending, got %+v", v)
+	}
+}
+
+// A suite that completed red with no listed run makes the verdict red. There is
+// no run id to fetch logs for, so Excerpts is not asked and the note points at
+// the checks page.
+func TestUnlistedFailedSuiteIsRedWithoutExcerpts(t *testing.T) {
+	p := &fakePoller{
+		polls:  [][]RunState{{inSuite(completed(1, "lint", "success"), 10)}},
+		suites: [][]Suite{{suite(10, "completed", "success"), suite(20, "completed", "failure")}},
+	}
+	v, err := Run(context.Background(), p, newClock(), opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "failure" || ExitCode(v) != core.Code(1) {
+		t.Fatalf("want failure/1, got %+v", v)
+	}
+	if len(p.excerptCalls) != 0 {
+		t.Errorf("Excerpts asked for %v; an unlisted run has no id", p.excerptCalls)
+	}
+	if !strings.Contains(v.Note, "check suite 20") || !strings.Contains(v.Note, "see checks") {
+		t.Errorf("note = %q", v.Note)
+	}
+}
+
+// The suites cost an API call, so they are read only when the run list alone
+// would end the wait.
+func TestSuitesNotAskedWhileAListedRunIsUnfinished(t *testing.T) {
+	o := opts()
+	o.MaxBlock = 30 * time.Second
+	p := &fakePoller{polls: [][]RunState{{running(1, "ci")}}, suites: [][]Suite{{suite(20, "queued", "")}}}
+	if _, err := Run(context.Background(), p, newClock(), o); err != nil {
+		t.Fatal(err)
+	}
+	if p.suiteCalls != 0 {
+		t.Errorf("suite calls = %d, want 0", p.suiteCalls)
+	}
+}
+
+func TestSuiteErrorPropagates(t *testing.T) {
+	p := &fakePoller{polls: [][]RunState{{completed(1, "ci", "success")}}, suiteErr: core.APIf("boom")}
+	_, err := Run(context.Background(), p, newClock(), opts())
+	var ce *core.Error
+	if !errors.As(err, &ce) || ce.Code != core.CodeAPI {
+		t.Fatalf("got %v, want CodeAPI", err)
 	}
 }

@@ -188,6 +188,17 @@ re-run the same command to resume, or `timed_out`) · `2` usage · `3` API/IO ·
 though `1`/`124` are nonzero); `2`/`3` use the stderr error envelope, and `130`
 prints nothing.
 
+The run list GitHub returns for a commit can lag behind the commit's check
+suites: a queued run can be missing from it while every listed run is green. So
+before `wait` reports a list with nothing left to wait for, it reads the
+commit's GitHub Actions check suites. A suite that no listed run reports into
+counts as a run named `unlisted run (check suite <id>)`, with the suite's state
+and a link to the commit's checks page. It keeps the verdict `pending` until it
+completes, and makes the verdict red if it fails. In JSON such a run has
+`"unlisted": true` and `"id": 0`. `--run` waits on one run by id and skips the
+check. A sha that GitHub does not hold (a commit that was not pushed, or one of
+another repository) exits `2`.
+
 A single call blocks at most ~9 minutes (under an agent shell's process limit);
 for longer runs it returns `pending` and you re-run `cifail wait` to continue —
 the elapsed seconds are measured from the run's start, so they stay accurate

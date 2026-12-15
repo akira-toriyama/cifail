@@ -91,6 +91,19 @@ func TestVerdictText(t *testing.T) {
 				"next: not finished within this call; run the same command again to keep waiting\n",
 		},
 		{
+			name: "an unlisted run is a block with the checks page, and the note says why",
+			v: model.Verdict{SHA: sha, Status: "in_progress", Conclusion: "pending", ElapsedS: 120,
+				Note: "the run list did not return 1 run(s) of this commit; each is reported from its check suite, without logs",
+				Runs: []model.RunOutcome{run("lint", "completed", "success"),
+					{Name: "unlisted run (check suite 20)", Status: "queued", Unlisted: true,
+						HTMLURL: "https://github.com/o/r/commit/1c27b08/checks?check_suite_id=20"}}},
+			want: "pending · 2 runs · 120s · 1c27b08\n" +
+				"queued: unlisted run (check suite 20) https://github.com/o/r/commit/1c27b08/checks?check_suite_id=20\n" +
+				"success: lint\n" +
+				"note: the run list did not return 1 run(s) of this commit; each is reported from its check suite, without logs\n" +
+				"next: not finished within this call; run the same command again to keep waiting\n",
+		},
+		{
 			name: "timed_out says the deadline passed",
 			v: model.Verdict{SHA: sha, Status: "in_progress", Conclusion: "timed_out", ElapsedS: 1804,
 				Runs: []model.RunOutcome{run("build", "queued", "")}},

@@ -86,22 +86,30 @@ func (c *Client) newRequest(ctx context.Context, pathOrURL string) (*http.Reques
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, v any) error {
+	_, err := c.getJSONStatus(ctx, path, v)
+	return err
+}
+
+// getJSONStatus is getJSON that also returns the HTTP status (0 when no
+// response arrived), for a caller that reads one status as the user's input
+// error instead of an API failure.
+func (c *Client) getJSONStatus(ctx context.Context, path string, v any) (int, error) {
 	req, err := c.newRequest(ctx, path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return core.APIf("GET %s: %v", path, err)
+		return 0, core.APIf("GET %s: %v", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return c.statusError(path, resp)
+		return resp.StatusCode, c.statusError(path, resp)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-		return core.APIf("decode %s: %v", path, err)
+		return resp.StatusCode, core.APIf("decode %s: %v", path, err)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // getRaw GETs a path (following redirects, e.g. the log archive's signed URL)
