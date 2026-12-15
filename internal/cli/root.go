@@ -79,7 +79,24 @@ func newRootCmd() *cobra.Command {
 			"error lines (plus context) that fit a byte budget — emitting JSON for an agent\n" +
 			"instead of the ~130 KB `gh run view --log-failed` dump.\n\n" +
 			"With no target flags it inspects the current branch of the repo in the working\n" +
-			"directory, reusing your `gh` CLI authentication.",
+			"directory, reusing your `gh` CLI authentication.\n\n" +
+			"Which command to run:\n" +
+			"  cifail         a run is red: print the log of its failed steps, cut to a byte budget\n" +
+			"  cifail wait    a commit was pushed: block until its runs finish, then print a verdict\n" +
+			"  cifail flake   a run is red: was it flaky (rerun) or real (debug)?\n" +
+			"  cifail delta   a failure is real: what changed since the last green run?\n\n" +
+			"Output: JSON on stdout, pretty or on one line with --ndjson: the run, each\n" +
+			"failed job's failed steps with their annotations and log excerpts, and the\n" +
+			"budget that was spent. An excerpt's reason is full, head, tail or match (an\n" +
+			"error line and its context); a gap between two excerpts' line ranges means\n" +
+			"lines were omitted there. A failed run with no failing job, usually a\n" +
+			"workflow-file syntax error, prints the run and a note that points at its URL.\n\n" +
+			"Exit codes: 0 a failing run was found and its log extracted · 1 no failing\n" +
+			"run for the target · 2 usage, fix the arguments · 3 GitHub API, network or\n" +
+			"IO failure · 130 interrupted. On 1, 2 and 3 one\n" +
+			"{\"error\":{\"code\",\"message\"}} object goes to stderr; stdout carries only the\n" +
+			"result. wait, flake and delta give 0 and 1 their own meaning, and wait adds\n" +
+			"124: each states its codes in its own --help.",
 		Example: "  # the latest failing run for the current branch\n" +
 			"  cifail\n\n" +
 			"  # a specific PR, with a tighter budget\n" +

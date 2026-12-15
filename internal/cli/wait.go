@@ -35,8 +35,10 @@ func newWaitCmd() *cobra.Command {
 		Short: "Block until the current commit's CI runs finish, then print a verdict",
 		Long: "wait resolves the workflow runs of a commit (HEAD by default), blocks until\n" +
 			"they finish, and prints a worst-of verdict — embedding each failing step's\n" +
-			"budgeted excerpts when red. Exit: 0 green, 1 red, 124 not-concluded (the\n" +
-			"conclusion says pending=re-run or timed_out), 2 usage, 3 API/IO.\n\n" +
+			"budgeted excerpts when red. Exit: 0 green or no runs for the commit, 1 red\n" +
+			"(a run failed or was cancelled), 124 not-concluded (the conclusion says\n" +
+			"pending=re-run or timed_out), 2 usage, 3 API/IO. The verdict goes to stdout\n" +
+			"on 0, 1 and 124; on 2 and 3 the error object goes to stderr.\n\n" +
 			"The verdict is text: line 1 is the conclusion, then one block per run that\n" +
 			"failed or has not finished, then one line per other conclusion naming its\n" +
 			"runs. --json and --ndjson print the same verdict as JSON.\n\n" +
