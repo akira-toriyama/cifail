@@ -1,0 +1,10 @@
+# Words this repository uses that Vale does not know, one per line.
+apiRun
+fuzzable
+getwd
+ldflags
+newly_failing
+prober
+top_dirs
+toRun
+workflow_changes
