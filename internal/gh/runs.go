@@ -16,13 +16,17 @@ type RunSummary struct {
 	// siblings on it rather than the display Name, since two distinct workflows
 	// can share a name (e.g. both "CI") — a name match would be a false signal.
 	WorkflowID int64
-	Name       string
-	Status     string // queued | in_progress | completed
-	Conclusion string
-	Event      string
-	HTMLURL    string
-	StartedAt  time.Time
-	HeadSHA    string
+	// CheckSuiteID is the check suite the run reports into: one suite per run.
+	// `wait` matches it against the commit's suites to find a run the run list
+	// does not show.
+	CheckSuiteID int64
+	Name         string
+	Status       string // queued | in_progress | completed
+	Conclusion   string
+	Event        string
+	HTMLURL      string
+	StartedAt    time.Time
+	HeadSHA      string
 }
 
 // BranchRuns lists up to perPage of the most recent workflow runs on a branch

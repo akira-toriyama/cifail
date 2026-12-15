@@ -9,6 +9,7 @@ package wait
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -26,13 +27,27 @@ const (
 
 // RunState is a workflow run's poll snapshot (wait-local, so wait needs no gh dep).
 type RunState struct {
+	ID           int64
+	CheckSuiteID int64 // the check suite the run reports into
+	Name         string
+	Status       string // queued | in_progress | completed
+	Conclusion   string
+	Event        string
+	HTMLURL      string
+	StartedAt    time.Time
+	// Unlisted marks a run built from a check suite that no listed run belongs
+	// to (see withUnlisted). It has no ID and no logs.
+	Unlisted bool
+}
+
+// Suite is one GitHub Actions check suite of the commit. Every workflow run
+// reports into exactly one.
+type Suite struct {
 	ID         int64
-	Name       string
-	Status     string // queued | in_progress | completed
+	Status     string
 	Conclusion string
-	Event      string
+	CreatedAt  time.Time
 	HTMLURL    string
-	StartedAt  time.Time
 }
 
 // Poller is the IO wait depends on, satisfied by a gh-backed adapter in cli.
@@ -40,6 +55,9 @@ type Poller interface {
 	// Runs returns the current snapshot of the runs being waited on: every run
 	// of a commit, or the one run `wait --run` names. The adapter owns which.
 	Runs(ctx context.Context) ([]RunState, error)
+	// Suites returns the commit's GitHub Actions check suites, or nil when the
+	// target is one run. Run asks only when every listed run has completed.
+	Suites(ctx context.Context) ([]Suite, error)
 	Excerpts(ctx context.Context, runID int64) (*model.Result, error) // failing-run jobs + budget
 }
 
@@ -75,6 +93,18 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 		runs, err := p.Runs(ctx)
 		if err != nil {
 			return model.Verdict{}, err
+		}
+		// The run list is a search and can lag: a queued run was missing from it
+		// for minutes while every listed run was green (chord pull request 245,
+		// 2026-12-07), and wait reported success. So before a list with nothing
+		// left to wait for is believed, including the empty one, it is checked
+		// against the commit's check suites.
+		if allCompleted(runs) {
+			suites, err := p.Suites(ctx)
+			if err != nil {
+				return model.Verdict{}, err
+			}
+			runs = withUnlisted(runs, suites)
 		}
 		now := clk.Now()
 		if len(runs) == 0 {
@@ -161,18 +191,54 @@ func allCompleted(runs []RunState) bool {
 	return true
 }
 
+// withUnlisted appends one Unlisted RunState per suite that no run in runs
+// reports into: a run the commit has and the run list does not show. Its state
+// is the suite's, and its start is the suite's creation, so the deadline counts
+// it like any other unfinished run.
+func withUnlisted(runs []RunState, suites []Suite) []RunState {
+	listed := make(map[int64]bool, len(runs))
+	for _, r := range runs {
+		listed[r.CheckSuiteID] = true
+	}
+	for _, s := range suites {
+		if listed[s.ID] {
+			continue
+		}
+		runs = append(runs, RunState{
+			CheckSuiteID: s.ID, Unlisted: true,
+			Name:   fmt.Sprintf("unlisted run (check suite %d)", s.ID),
+			Status: s.Status, Conclusion: s.Conclusion, HTMLURL: s.HTMLURL, StartedAt: s.CreatedAt,
+		})
+	}
+	return runs
+}
+
+// unlistedNote says, once per verdict, why some runs carry no id or name.
+func unlistedNote(runs []RunState) string {
+	n := 0
+	for _, r := range runs {
+		if r.Unlisted {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the run list did not return %d run(s) of this commit; each is reported from its check suite, without logs", n)
+}
+
 func summaries(runs []RunState) []model.RunOutcome {
 	outs := make([]model.RunOutcome, len(runs))
 	for i, r := range runs {
 		outs[i] = model.RunOutcome{ID: r.ID, Name: r.Name, Status: r.Status,
-			Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL}
+			Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, Unlisted: r.Unlisted}
 	}
 	return outs
 }
 
 func pendingVerdict(sha, conclusion string, runs []RunState, elapsed int) model.Verdict {
 	return model.Verdict{SHA: sha, Status: "in_progress", Conclusion: conclusion,
-		ElapsedS: elapsed, Runs: summaries(runs)}
+		ElapsedS: elapsed, Runs: summaries(runs), Note: unlistedNote(runs)}
 }
 
 // runFailed reports conclusions that make the overall verdict red.
@@ -208,9 +274,14 @@ func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState,
 	outs := summaries(runs)
 	var budget model.Budget
 	var notes []string
+	if n := unlistedNote(runs); n != "" {
+		notes = append(notes, n)
+	}
 	for i, r := range runs {
-		if r.Conclusion != "failure" {
-			if runFailed(r.Conclusion) { // red but no downloadable step logs (e.g. startup_failure)
+		// Red with no step logs to download: a conclusion such as
+		// startup_failure, or a run with no id to ask for them.
+		if r.Conclusion != "failure" || r.Unlisted {
+			if runFailed(r.Conclusion) {
 				notes = append(notes, r.Name+": "+r.Conclusion+" (see "+r.HTMLURL+")")
 			}
 			continue
