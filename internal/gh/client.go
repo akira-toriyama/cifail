@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,17 +140,42 @@ func (c *Client) getRaw(ctx context.Context, path string) ([]byte, error) {
 func (c *Client) statusError(path string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	msg := strings.TrimSpace(string(body))
+	if reset, limited := rateLimitReset(resp, msg, time.Now()); limited {
+		return &core.RateLimitError{ResetAt: reset,
+			Err: core.APIf("GitHub rate limit exceeded (GET %s); it resets at %s", path, reset.UTC().Format(time.RFC3339))}
+	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return core.APIf("GitHub rate limit exceeded (GET %s); retry after reset", path)
-		}
 		return core.APIf("GitHub denied GET %s (%d) — token may lack access to %s/%s: %s", path, resp.StatusCode, c.Owner, c.Repo, msg)
 	case http.StatusNotFound:
 		return core.APIf("not found: GET %s (%d)", path, resp.StatusCode)
 	default:
 		return core.APIf("GitHub GET %s failed (%d): %s", path, resp.StatusCode, msg)
 	}
+}
+
+// rateLimitReset reports whether resp refuses the request for a rate limit and,
+// if so, when GitHub accepts requests again. The hourly quota and the secondary
+// limits share the 403 and 429 statuses with other refusals, so the headers and
+// the message decide. The order of the headers and the minute without one follow
+// GitHub's "Rate limits for the REST API", "Exceeding the rate limit".
+func rateLimitReset(resp *http.Response, msg string, now time.Time) (time.Time, bool) {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return time.Time{}, false
+	}
+	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+		return now.Add(time.Duration(s) * time.Second), true
+	}
+	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if s, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			return time.Unix(s, 0), true
+		}
+		return now.Add(time.Minute), true
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || strings.Contains(strings.ToLower(msg), "secondary rate limit") {
+		return now.Add(time.Minute), true
+	}
+	return time.Time{}, false
 }
 
 func (c *Client) repoPath(suffix string) string {

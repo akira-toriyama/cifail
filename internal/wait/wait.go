@@ -9,6 +9,7 @@ package wait
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -51,6 +52,9 @@ type Suite struct {
 
 // Poller is the IO wait depends on, satisfied by a gh-backed adapter in cli.
 type Poller interface {
+	// Target returns the commit the verdict reports. Run asks until it gets an
+	// answer, then never again.
+	Target(ctx context.Context) (string, error)
 	// Runs returns the current snapshot of the runs being waited on: every run
 	// of a commit, or the one run `wait --run` names. The adapter owns which.
 	Runs(ctx context.Context) ([]RunState, error)
@@ -70,7 +74,6 @@ type Clock interface {
 
 // Options configures one wait invocation.
 type Options struct {
-	SHA          string        // the commit the verdict reports; the Poller decides which runs
 	Timeout      time.Duration // overall deadline, from the earliest run's start
 	Interval     time.Duration // pause between polls; zero picks it by pollInterval
 	MaxBlock     time.Duration // per-invocation ceiling (shell-safety); returns pending
@@ -78,71 +81,131 @@ type Options struct {
 }
 
 // Run polls the Poller's runs until terminal, the deadline, or the per-call ceiling,
-// and returns the assembled Verdict. Poller (API/IO) errors propagate unchanged.
+// and returns the assembled Verdict. A rate limit is waited out; every other
+// Poller (API/IO) error propagates unchanged.
 // On a Ctrl-C it returns a cancellation error — ctx.Err() from the loop guard or
 // the sleep, or the poller's own context-canceled error if the interrupt lands
 // mid-poll — which the caller maps to the interrupt exit via ctx.Err().
 func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, error) {
 	callStart := clk.Now()
-	seenRuns := false
+	var st state
 	for {
 		if err := ctx.Err(); err != nil {
 			return model.Verdict{}, err
 		}
-		runs, err := p.Runs(ctx)
-		if err != nil {
+		v, err := st.poll(ctx, p, clk, callStart, o)
+		var limit *core.RateLimitError
+		if err != nil && !errors.As(err, &limit) {
 			return model.Verdict{}, err
 		}
-		// The run list is a search and can lag: a queued run was missing from it
-		// for minutes while every listed run was green (chord pull request 245,
-		// 2026-12-07), and wait reported success. So before a list with nothing
-		// left to wait for is believed, including the empty one, it is checked
-		// against the commit's check suites.
-		if allCompleted(runs) {
-			suites, err := p.Suites(ctx)
-			if err != nil {
-				return model.Verdict{}, err
-			}
-			runs = withUnlisted(runs, suites)
+		if v != nil {
+			return *v, nil
 		}
 		now := clk.Now()
-		if len(runs) == 0 {
-			// Only conclude no_runs before we have ever seen a run for this sha; a
-			// transient empty list after runs appeared must not read as green.
-			if !seenRuns && now.Sub(callStart) >= o.StartupGrace {
-				return model.Verdict{SHA: o.SHA, Status: "completed", Conclusion: "no_runs",
-					Runs: []model.RunOutcome{},
-					Note: "no workflow runs found for this sha (nothing triggered on this event, or the push has not registered yet)"}, nil
-			}
-		} else {
-			seenRuns = true
-			if allCompleted(runs) {
-				return terminalVerdict(ctx, p, o.SHA, runs, elapsedS(clk, earliestStart(runs)))
-			}
-			// The deadline measures how long the still-unfinished runs have been
-			// going — not legs that already completed (e.g. an earlier stage of a
-			// workflow chain), whose old start would time us out prematurely. A
-			// not-yet-started (queued, zero StartedAt) run leaves it to MaxBlock.
-			if ws := earliestIncompleteStart(runs); !ws.IsZero() && now.Sub(ws) >= o.Timeout {
-				return pendingVerdict(o.SHA, "timed_out", runs, elapsedS(clk, earliestStart(runs))), nil
-			}
+		// The deadline measures how long the still-unfinished runs have been
+		// going — not legs that already completed (e.g. an earlier stage of a
+		// workflow chain), whose old start would time us out prematurely. A
+		// not-yet-started (queued, zero StartedAt) run leaves it to MaxBlock.
+		unfinishedSince := earliestIncompleteStart(st.runs)
+		if !unfinishedSince.IsZero() && now.Sub(unfinishedSince) >= o.Timeout {
+			return st.pending("timed_out", clk, limit), nil
 		}
 		if now.Sub(callStart) >= o.MaxBlock {
-			return pendingVerdict(o.SHA, "pending", runs, elapsedS(clk, earliestStart(runs))), nil
+			return st.pending("pending", clk, limit), nil
 		}
 		d := o.Interval
-		if d == 0 {
-			d = pollInterval(waitedFor(runs, callStart, now))
+		switch {
+		case limit != nil:
+			// A second past the reset, because GitHub states it in whole seconds.
+			// The floor keeps a local clock that runs ahead of GitHub's from
+			// asking every second until the real reset. The deadline caps the
+			// sleep, because no poll before the reset would notice it passing.
+			d = max(limit.ResetAt.Sub(now)+time.Second, pollInterval(0))
+			if !unfinishedSince.IsZero() {
+				d = min(d, o.Timeout-now.Sub(unfinishedSince))
+			}
+		case d == 0:
+			d = pollInterval(waitedFor(st.runs, callStart, now))
 		}
 		// Never sleep past the per-call ceiling, or a large --interval would let
 		// the shell's 600s kill land before we return pending.
-		if rem := o.MaxBlock - now.Sub(callStart); rem < d {
-			d = rem
-		}
+		d = min(d, o.MaxBlock-now.Sub(callStart))
 		if err := clk.Sleep(ctx, d); err != nil {
 			return model.Verdict{}, err
 		}
 	}
+}
+
+// state is what a wait has learned so far. It outlives a poll that a rate limit
+// cut short, so the verdict can still report the last runs seen.
+type state struct {
+	sha      string
+	runs     []RunState
+	seenRuns bool
+}
+
+// poll asks once. It returns the verdict when the wait is over, and nil when the
+// runs have not finished.
+func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.Time, o Options) (*model.Verdict, error) {
+	if st.sha == "" {
+		sha, err := p.Target(ctx)
+		if err != nil {
+			return nil, err
+		}
+		st.sha = sha
+	}
+	runs, err := p.Runs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The run list is a search and can lag: a queued run was missing from it
+	// for minutes while every listed run was green (chord pull request 245,
+	// 2026-12-07), and wait reported success. So before a list with nothing
+	// left to wait for is believed, including the empty one, it is checked
+	// against the commit's check suites.
+	if allCompleted(runs) {
+		suites, err := p.Suites(ctx)
+		if err != nil {
+			return nil, err
+		}
+		runs = withUnlisted(runs, suites)
+	}
+	st.runs = runs
+	if len(runs) == 0 {
+		// Only conclude no_runs before we have ever seen a run for this sha; a
+		// transient empty list after runs appeared must not read as green.
+		if !st.seenRuns && clk.Now().Sub(callStart) >= o.StartupGrace {
+			return &model.Verdict{SHA: st.sha, Status: "completed", Conclusion: "no_runs",
+				Runs: []model.RunOutcome{},
+				Note: "no workflow runs found for this sha (nothing triggered on this event, or the push has not registered yet)"}, nil
+		}
+		return nil, nil
+	}
+	st.seenRuns = true
+	if !allCompleted(runs) {
+		return nil, nil
+	}
+	v, err := terminalVerdict(ctx, p, st.sha, runs, elapsedS(clk, earliestStart(runs)))
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// pending is the verdict of a wait that ends before its runs are known to have
+// finished. With a limit, the runs are as old as the last poll GitHub answered.
+func (st *state) pending(conclusion string, clk Clock, limit *core.RateLimitError) model.Verdict {
+	v := pendingVerdict(st.sha, conclusion, st.runs, elapsedS(clk, earliestStart(st.runs)))
+	if limit == nil {
+		return v
+	}
+	note := fmt.Sprintf("GitHub's API rate limit is used up until %s; the runs are as last seen before that",
+		limit.ResetAt.UTC().Format(time.RFC3339))
+	if v.Note != "" {
+		note = v.Note + "; " + note
+	}
+	v.Note = note
+	return v
 }
 
 // pollInterval is the pause before the next poll when the caller set none. It

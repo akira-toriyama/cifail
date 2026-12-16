@@ -51,8 +51,29 @@ type fakePoller struct {
 	si         int
 	suiteCalls int
 	suiteErr   error
+	// With clk set, every request in [limitFrom, limitTo) is refused for a rate
+	// limit that resets at limitTo; refused counts them.
+	clk                *fakeClock
+	limitFrom, limitTo time.Time
+	refused            int
 	// excerptCalls records the run ids Excerpts was asked for.
 	excerptCalls []int64
+}
+
+func (p *fakePoller) Target(context.Context) (string, error) {
+	if err := p.limited(); err != nil {
+		return "", err
+	}
+	return "sha", nil
+}
+
+// limited answers the next request with a rate limit while one is scripted.
+func (p *fakePoller) limited() error {
+	if p.clk == nil || !p.clk.Now().Before(p.limitTo) || p.clk.Now().Before(p.limitFrom) {
+		return nil
+	}
+	p.refused++
+	return &core.RateLimitError{Err: core.APIf("rate limit"), ResetAt: p.limitTo}
 }
 
 func (p *fakePoller) Suites(context.Context) ([]Suite, error) {
@@ -71,6 +92,9 @@ func (p *fakePoller) Suites(context.Context) ([]Suite, error) {
 }
 
 func (p *fakePoller) Runs(context.Context) ([]RunState, error) {
+	if err := p.limited(); err != nil {
+		return nil, err
+	}
 	if p.pollErr != nil {
 		return nil, p.pollErr
 	}
@@ -81,12 +105,15 @@ func (p *fakePoller) Runs(context.Context) ([]RunState, error) {
 	return r, nil
 }
 func (p *fakePoller) Excerpts(_ context.Context, id int64) (*model.Result, error) {
+	if err := p.limited(); err != nil {
+		return nil, err
+	}
 	p.excerptCalls = append(p.excerptCalls, id)
 	return p.excerpts[id], nil
 }
 
 func opts() Options {
-	return Options{SHA: "sha", Timeout: 300 * time.Second, Interval: 10 * time.Second,
+	return Options{Timeout: 300 * time.Second, Interval: 10 * time.Second,
 		MaxBlock: 540 * time.Second, StartupGrace: 60 * time.Second}
 }
 func completed(id int64, name, concl string) RunState {
@@ -554,5 +581,112 @@ func TestRunBeforeAnyRunIsListedPollsByTheAgeOfTheCall(t *testing.T) {
 	}
 	if want := repeat(10*time.Second, 6); !slices.Equal(clk.slept, want) {
 		t.Errorf("slept %v, want %v", clk.slept, want)
+	}
+}
+
+// A rate limit ends no wait by itself: Run sleeps until the reset and polls on.
+// cifail exited 3 here on 2026-12-15, with the account's quota used up.
+func TestRateLimitSleepsUntilReset(t *testing.T) {
+	clk := newClock()
+	p := &fakePoller{
+		polls: [][]RunState{{running(1, "ci")}, {completed(1, "ci", "success")}},
+		clk:   clk, limitFrom: epoch.Add(5 * time.Second), limitTo: epoch.Add(200 * time.Second),
+	}
+	v, err := Run(context.Background(), p, clk, opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "success" {
+		t.Errorf("conclusion = %q, want success", v.Conclusion)
+	}
+	if want := []time.Duration{10 * time.Second, 191 * time.Second}; !slices.Equal(clk.slept, want) {
+		t.Errorf("slept = %v, want %v", clk.slept, want)
+	}
+	if p.refused != 1 {
+		t.Errorf("asked GitHub %d times under the limit, want 1", p.refused)
+	}
+}
+
+// --pr and --run resolve through the API, so the limit can hit before any run is
+// known.
+func TestRateLimitBeforeTarget(t *testing.T) {
+	clk := newClock()
+	p := &fakePoller{
+		polls: [][]RunState{{completed(1, "ci", "success")}},
+		clk:   clk, limitTo: epoch.Add(100 * time.Second),
+	}
+	v, err := Run(context.Background(), p, clk, opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "success" || v.SHA != "sha" {
+		t.Errorf("got %q for %q, want success for sha", v.Conclusion, v.SHA)
+	}
+}
+
+// A red verdict needs the failed run's log, so a limit there delays the verdict.
+func TestRateLimitDuringExcerpts(t *testing.T) {
+	clk := newClock()
+	p := &fakePoller{
+		polls:    [][]RunState{{running(1, "ci")}, {completed(1, "ci", "failure")}},
+		excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+	}
+	lp := &limitedExcerpts{fakePoller: p, clk: clk, until: epoch.Add(60 * time.Second)}
+	v, err := Run(context.Background(), lp, clk, opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "failure" || len(v.Runs[0].Jobs) != 1 {
+		t.Errorf("got %+v, want a failure with its job", v)
+	}
+}
+
+type limitedExcerpts struct {
+	*fakePoller
+	clk   *fakeClock
+	until time.Time
+}
+
+func (p *limitedExcerpts) Excerpts(ctx context.Context, id int64) (*model.Result, error) {
+	if p.clk.Now().Before(p.until) {
+		return nil, &core.RateLimitError{Err: core.APIf("rate limit"), ResetAt: p.until}
+	}
+	return p.fakePoller.Excerpts(ctx, id)
+}
+
+// A reset past the per-call ceiling or the deadline ends the call the way an
+// unfinished run does, and the note says when GitHub answers again.
+func TestRateLimitOutlastsTheCall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		want    string
+		elapsed int
+	}{
+		{"the ceiling comes first", time.Hour, "pending", 540},
+		{"the deadline comes first", 300 * time.Second, "timed_out", 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newClock()
+			p := &fakePoller{
+				polls: [][]RunState{{running(1, "ci")}},
+				clk:   clk, limitFrom: epoch.Add(5 * time.Second), limitTo: epoch.Add(50 * time.Minute),
+			}
+			o := opts()
+			o.Timeout = tc.timeout
+			v, err := Run(context.Background(), p, clk, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.want || v.ElapsedS != tc.elapsed || len(v.Runs) != 1 {
+				t.Errorf("got %+v, want %s after %ds with the run last seen", v, tc.want, tc.elapsed)
+			}
+			if !strings.Contains(v.Note, "2026-07-03T00:50:00Z") {
+				t.Errorf("note = %q, want the reset time", v.Note)
+			}
+			if ExitCode(v) != core.CodeNotConcluded {
+				t.Errorf("exit = %d, want %d", ExitCode(v), core.CodeNotConcluded)
+			}
+		})
 	}
 }
