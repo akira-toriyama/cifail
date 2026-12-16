@@ -24,7 +24,13 @@
         v = "github.com/akira-toriyama/cifail/internal/version";
       in
       {
-        packages.default = pkgs.buildGoModule {
+        # The Nix sandbox cannot download toolchains, so the builder's own go IS
+        # the build toolchain, not go.mod's `toolchain` line. This names the minor
+        # of that line because the default go of nixos-unstable is 1.27.4, whose
+        # standard library has four vulnerabilities that govulncheck finds in
+        # cifail. Return to pkgs.buildGoModule once flake.lock has a nixpkgs with
+        # go 1.27.5 or later; nixpkgs removes go 1.26 when it reaches its EOL.
+        packages.default = pkgs.buildGo126Module {
           pname = "cifail";
           inherit version;
           src = ./.;
@@ -50,9 +56,9 @@
         };
 
         devShells.default = pkgs.mkShell {
-          # go (not a pinned go_1_xx): nixpkgs removed EOL go versions; go.mod's
-          # floor is satisfied by any current toolchain (GOTOOLCHAIN=local).
-          packages = [ pkgs.go pkgs.golangci-lint pkgs.goreleaser pkgs.git-cliff pkgs.govulncheck ];
+          # The go that packages.default builds with, so govulncheck here reports
+          # what it reports on that binary.
+          packages = [ pkgs.go_1_26 pkgs.golangci-lint pkgs.goreleaser pkgs.git-cliff pkgs.govulncheck ];
         };
       });
 }
