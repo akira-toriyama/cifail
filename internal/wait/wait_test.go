@@ -38,10 +38,11 @@ func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 
 // fakePoller repeats the last entry of a script once it has run out.
 type fakePoller struct {
-	polls      [][]RunState
-	i          int
-	excerpts   map[int64]*model.Result
-	pollErr    error
+	polls    [][]RunState
+	i        int
+	excerpts map[int64]*model.Result
+	pollErr  error
+
 	suites     [][]Suite
 	si         int
 	suiteCalls int
@@ -51,7 +52,8 @@ type fakePoller struct {
 	clk                *fakeClock
 	limitFrom, limitTo time.Time
 	refused            int
-	excerptCalls       []int64
+
+	excerptCalls []int64
 }
 
 func (p *fakePoller) Target(context.Context) (string, error) {

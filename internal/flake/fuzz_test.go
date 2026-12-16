@@ -6,7 +6,8 @@ func boundedInt(n, max int) int {
 	if n < 0 {
 		n = -n
 	}
-	if n < 0 { // -math.MinInt is still negative
+	// -math.MinInt is still negative.
+	if n < 0 {
 		n = 0
 	}
 	return n % (max + 1)
