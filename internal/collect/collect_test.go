@@ -33,6 +33,7 @@ func (a fakeArchive) StepLog(name string, n int) (string, bool) {
 type fakeGH struct {
 	run        model.Run
 	failedJobs []gh.FailedJob
+	allJobs    []gh.JobResult
 	archive    logArchive
 	anns       map[int64][]model.Annotation
 }
@@ -40,6 +41,9 @@ type fakeGH struct {
 func (f fakeGH) ResolveRun(context.Context, gh.Target) (model.Run, error) { return f.run, nil }
 func (f fakeGH) FailedJobs(context.Context, int64) ([]gh.FailedJob, error) {
 	return f.failedJobs, nil
+}
+func (f fakeGH) AllJobs(context.Context, int64) ([]gh.JobResult, error) {
+	return f.allJobs, nil
 }
 func (f fakeGH) FetchLogs(context.Context, int64) (logArchive, error) { return f.archive, nil }
 func (f fakeGH) Annotations(_ context.Context, jobID int64) []model.Annotation {
@@ -96,8 +100,56 @@ func TestCollectMissingStepFileAttachesJobLogToLastStep(t *testing.T) {
 	}
 }
 
-// A failed run with zero failing jobs (a workflow-file syntax error) yields run
-// metadata plus a Note, and Jobs must serialize as [] not null.
+// The note of a run with no failing job names the cause. The cancelled case is
+// cifail's own build run 49533515211 (2026-12-15), which the note used to call a
+// workflow-file syntax error.
+func TestCollectNoFailingJobNote(t *testing.T) {
+	notAcquired := []model.Annotation{
+		{Level: "notice", Message: "Due to capacity constraints, jobs may queue longer."},
+		{Level: "failure", Message: "The job was not acquired by Runner of type hosted even after multiple attempts"},
+	}
+	for _, tc := range []struct {
+		name string
+		jobs []gh.JobResult
+		anns map[int64][]model.Annotation
+		want string
+	}{
+		{
+			name: "no job at all",
+			want: "this run failed without starting a job — usually a workflow-file syntax error; open html_url for details",
+		},
+		{
+			name: "a job no runner picked up",
+			jobs: []gh.JobResult{{ID: 8, Name: "lint", Conclusion: "success"}, {ID: 9, Name: "test (macos-latest)", Conclusion: "cancelled"}},
+			anns: map[int64][]model.Annotation{9: notAcquired},
+			want: "no job of this run failed: job \"test (macos-latest)\" was cancelled (The job was not acquired by Runner of type hosted even after multiple attempts); `gh run rerun 1 --failed` runs the cancelled jobs again",
+		},
+		{
+			name: "a cancelled job without an annotation",
+			jobs: []gh.JobResult{{ID: 9, Name: "test", Conclusion: "cancelled"}},
+			want: "no job of this run failed: job \"test\" was cancelled; `gh run rerun 1 --failed` runs the cancelled jobs again",
+		},
+		{
+			name: "neither failed nor cancelled",
+			jobs: []gh.JobResult{{ID: 8, Name: "lint", Conclusion: "success"}},
+			want: "this run failed with no failing job; open html_url for details",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure"}, allJobs: tc.jobs, anns: tc.anns}
+			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
+			if err != nil {
+				t.Fatalf("collectFrom: %v", err)
+			}
+			if res.Note != tc.want {
+				t.Errorf("note:\n got %s\nwant %s", res.Note, tc.want)
+			}
+		})
+	}
+}
+
+// A failed run with zero failing jobs yields run metadata plus a Note, and Jobs
+// must serialize as [] not null.
 func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 	f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure", HTMLURL: "u"}}
 	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())

@@ -193,13 +193,25 @@ func Decide(ev Evidence) model.FlakeVerdict {
 		}
 	}
 
-	// A red run with zero failing jobs is a workflow-file / startup failure: no
-	// step logs and no divergence to find — point the agent at the run page.
+	// With no failing job there is no divergence to find, so the note replaces
+	// the verdict as the thing to act on.
 	if len(failing) == 0 {
-		v.Note = "run failed with no failing jobs (likely a workflow-file or startup error); open html_url"
+		v.Note = noFailingJobNote(ev.TargetJobs)
 	}
 
 	return v
+}
+
+func noFailingJobNote(jobs []JobConclusion) string {
+	if len(jobs) == 0 {
+		return "run failed without starting a job (likely a workflow-file syntax error); open html_url"
+	}
+	for _, j := range jobs {
+		if j.Conclusion == "cancelled" {
+			return "no job of this run failed, but some were cancelled; `cifail --run <id>` prints why"
+		}
+	}
+	return "run failed with no failing job; open html_url"
 }
 
 func findPass(jobs []JobConclusion, name string) (JobConclusion, bool) {

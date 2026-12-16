@@ -89,8 +89,9 @@ func newRootCmd() *cobra.Command {
 			"failed job's failed steps with their annotations and log excerpts, and the\n" +
 			"budget that was spent. An excerpt's reason is full, head, tail or match (an\n" +
 			"error line and its context); a gap between two excerpts' line ranges means\n" +
-			"lines were omitted there. A failed run with no failing job, usually a\n" +
-			"workflow-file syntax error, prints the run and a note that points at its URL.\n\n" +
+			"lines were omitted there. A failed run with no failing job prints the run and\n" +
+			"a note with the cause: a job was cancelled because no runner picked it up\n" +
+			"(rerun it), or the workflow file has a syntax error.\n\n" +
 			"Exit codes: 0 a failing run was found and its log extracted · 1 no failing\n" +
 			"run for the target · 2 usage, fix the arguments · 3 GitHub API, network or\n" +
 			"IO failure · 130 interrupted. On 1, 2 and 3 one\n" +

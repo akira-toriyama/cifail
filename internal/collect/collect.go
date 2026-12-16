@@ -5,6 +5,8 @@ package collect
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/akira-toriyama/cifail/internal/extract"
 	"github.com/akira-toriyama/cifail/internal/gh"
@@ -17,6 +19,7 @@ import (
 type ghAPI interface {
 	ResolveRun(ctx context.Context, t gh.Target) (model.Run, error)
 	FailedJobs(ctx context.Context, runID int64) ([]gh.FailedJob, error)
+	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
 	FetchLogs(ctx context.Context, runID int64) (logArchive, error)
 	Annotations(ctx context.Context, jobID int64) []model.Annotation
 }
@@ -41,8 +44,8 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 
 // Collect resolves the target's failing run and returns the assembled result.
 // A soft miss (no failing run) surfaces as a core.CodeNoFailure error from the
-// gh client; a failed run with no jobs (a workflow-file syntax error) returns a
-// result carrying only run metadata and a Note pointing at html_url. Each gh
+// gh client; a failed run with no failing job returns a result carrying only run
+// metadata and a Note saying why (see noFailingJobNote). Each gh
 // call is bound to ctx, so an interrupt aborts an in-flight extraction.
 func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg)
@@ -61,11 +64,10 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 
 	result := &model.Result{Run: run, Budget: model.Budget{LimitBytes: cfg.BudgetBytes}}
 
-	// Edge case confirmed to exist in the wild: a failed run with zero failing
-	// jobs (the workflow file itself didn't parse). There are no step logs to
-	// extract, so hand the caller the run URL.
 	if len(failedJobs) == 0 {
-		result.Note = "this run failed with no failing job — usually a workflow-file syntax error; open html_url for details"
+		if result.Note, err = noFailingJobNote(ctx, c, run.ID); err != nil {
+			return nil, err
+		}
 		result.Jobs = []model.Job{}
 		return result, nil
 	}
@@ -139,4 +141,41 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 
 	result.Jobs = jobs
 	return result, nil
+}
+
+// noFailingJobNote explains a run GitHub concluded as a failure although none of
+// its jobs failed. Two causes are known: the workflow file did not parse, so the
+// run has no job at all; or a hosted runner never picked a job up, which GitHub
+// records as a cancelled job and gives the reason only in the job's annotation.
+func noFailingJobNote(ctx context.Context, c ghAPI, runID int64) (string, error) {
+	jobs, err := c.AllJobs(ctx, runID)
+	if err != nil {
+		return "", err
+	}
+	if len(jobs) == 0 {
+		return "this run failed without starting a job — usually a workflow-file syntax error; open html_url for details", nil
+	}
+	var cancelled []string
+	for _, j := range jobs {
+		if j.Conclusion != "cancelled" {
+			continue
+		}
+		s := fmt.Sprintf("job %q was cancelled", j.Name)
+		for _, a := range c.Annotations(ctx, j.ID) {
+			if a.Level == "failure" {
+				s += " (" + a.Message + ")"
+				break
+			}
+		}
+		cancelled = append(cancelled, s)
+	}
+	// Annotations swallows its errors, an interrupt included.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if len(cancelled) == 0 {
+		return "this run failed with no failing job; open html_url for details", nil
+	}
+	return fmt.Sprintf("no job of this run failed: %s; `gh run rerun %d --failed` runs the cancelled jobs again",
+		strings.Join(cancelled, ", "), runID), nil
 }
