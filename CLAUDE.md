@@ -37,9 +37,11 @@ internal/version      → build version/commit/date (ldflags-injected)
 
 ## Exit-code contract (stable — scripts and agents branch on it)
 
-`0` extracted · `1` no failing run (soft miss) · `2` usage/bad input · `3` API/IO.
-Non-zero exits print `{"error":{"code","message"}}` to **stderr**; stdout stays
-pure JSON.
+`cifail --help` states the base codes to the user (`0` extracted · `1` no
+failing run · `2` usage · `3` API/IO · `130` interrupted) and the stderr error
+object, and `wait`, `flake` and `delta` state their own in their `--help`.
+`internal/core/errors.go` defines them. Change a code and the help text that states it together. The
+paragraphs below hold why each command maps its outcomes the way it does.
 
 The `wait` subcommand extends this with `124` (runs not concluded within the
 call/deadline — the conclusion says `pending`=re-run vs `timed_out`); in

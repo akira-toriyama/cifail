@@ -1,6 +1,6 @@
 # cifail
 
-**Bounded, high-signal extraction of a GitHub Actions run's failing logs — built for agents, not dashboards.**
+> Bounded, high-signal extraction of a GitHub Actions run's failing logs — built for agents, not dashboards.
 
 `gh run view --log-failed` dumps the *entire* failing job log (measured at ~130 KB
 for a single Swift-test job). The Checks API annotations are no substitute: they
@@ -26,24 +26,21 @@ The kept excerpts still contain exactly what matters:
 ##[error]Process completed with exit code 1.
 ```
 
-## How it works
+**When to reach for which.** cifail is four commands, one for each question a
+CI run raises:
 
-1. **Resolve** the target to a run: `--run <id>`, `--pr <n>`, `--branch <b>`, or
-   (default) the current branch of the working directory. For a PR/branch it
-   picks the newest run whose conclusion is `failure`.
-2. **Find the failed steps** via `/actions/runs/{id}/jobs` (failed jobs → failed
-   steps only).
-3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
-   supplementary since they're sparse.
-4. **Download the log archive once** and pull out each failed step's log (the
-   per-step file when present, else the whole job log).
-5. **Extract within budget**: a severity ladder (`##[error]`, `--- FAIL`,
-   `panic:`, `✘`, `error:`, …) finds the error lines; each is kept with context,
-   the head and tail are anchored, and the budget is spent error-first and
-   biased toward the end of the log — where the failure usually surfaces.
+| When | Command |
+| --- | --- |
+| a commit was pushed, and its runs have to finish | `cifail wait` |
+| a run is red, and its log is needed | `cifail` |
+| a run is red: rerun it or debug it? | `cifail flake` |
+| the failure is real: what changed since the last green run? | `cifail delta` |
 
-Authentication reuses your `gh` CLI token (`gh auth token`); cifail needs no
-setup of its own.
+cifail reads GitHub Actions only. For the output of a local build or test run,
+[pare](https://github.com/akira-toriyama/pare) trims it to its head, its tail
+and its error lines. For
+a pull request's merge state, [prq](https://github.com/akira-toriyama/prq)
+answers in one call.
 
 ## Install
 
@@ -60,32 +57,39 @@ nix run github:akira-toriyama/cifail -- --help
 See the [Releases](https://github.com/akira-toriyama/cifail/releases) page for
 published versions.
 
-## Usage
+## Quickstart
 
 ```sh
+git push && cifail wait                       # block until the pushed commit's runs finish
+cifail wait --pr 42 -R owner/repo             # the same for a pull request, from any directory
+
 cifail                                        # latest failing run for the current branch
 cifail --pr 42                                # a specific pull request
-cifail --branch main                          # a specific branch
 cifail --repo owner/repo --run 123456789      # a specific run in another repo
 cifail --budget-bytes 4096 --context 2        # tighter budget, less context
-cifail --ndjson                               # compact single-line JSON
+
+cifail flake 123456789                        # rerun or debug?
+cifail delta 123456789                        # what changed since the last green run
 ```
 
-### Flags
+## Claude Code / agent integration
 
-| Flag             | Default            | Meaning                                             |
-| ---------------- | ------------------ | --------------------------------------------------- |
-| `--repo`, `-R`   | git origin of cwd  | target repository as `owner/repo`                   |
-| `--pr`           | —                  | latest failing run for this PR number               |
-| `--branch`       | current branch     | latest failing run for this branch                  |
-| `--run`          | —                  | a specific workflow run id                          |
-| `--budget-bytes` | 8192               | byte budget for kept log excerpts                   |
-| `--context`      | 3                  | context lines around each matched error line        |
-| `--ndjson`       | off                | compact one-line JSON instead of pretty JSON        |
+**The contract is `cifail --help`**, printed by the binary rather than kept
+here: which command answers which question, the shape of the output, the exit
+codes, and the error object on stderr. `cifail wait --help`,
+`cifail flake --help` and `cifail delta --help` state each command's own flags
+and exit codes.
 
-### Output
+Authentication reuses the `gh` CLI token (`gh auth token`); cifail needs no
+setup of its own. Ctrl-C cancels the in-flight work (the `git`/`gh` child and
+any HTTP request) and exits `130`; a second Ctrl-C hard-kills.
 
-Pretty JSON (default) or one-line JSON (`--ndjson`) on stdout:
+The sections below hold what a help page has no room for: one example of each
+command's output, and the reasons behind its behavior.
+
+## `cifail` — the log of a red run
+
+The output is one JSON document:
 
 ```jsonc
 {
@@ -99,42 +103,27 @@ Pretty JSON (default) or one-line JSON (`--ndjson`) on stdout:
 }
 ```
 
-An excerpt's `reason` is `full`, `head`, `tail`, or `match`; a gap between one
-excerpt's line range and the next means lines were omitted there.
+How cifail gets there:
 
-A failed run with **no failing job** (usually a workflow-file syntax error)
-returns just the run metadata and a `note` pointing at `html_url`.
-
-### Exit codes
-
-| Code  | Meaning                                             |
-| ----- | --------------------------------------------------- |
-| `0`   | a failing run was found and its logs were extracted |
-| `1`   | no failing run found for the target (a soft miss)   |
-| `2`   | bad usage / invalid input — fix the args            |
-| `3`   | GitHub API / network / IO failure                   |
-| `130` | interrupted (Ctrl-C) — see below                    |
-
-Errors are printed to **stderr** as `{"error":{"code","message"}}`, so a caller
-piping stdout to `jq` is unaffected.
-
-**Ctrl-C** cancels the in-flight work (the `git`/`gh` child and any HTTP request)
-and exits `130`, the conventional `128 + SIGINT`; a second Ctrl-C hard-kills. This
-matters most for `cifail wait`, which blocks for minutes.
+1. **Resolve** the target to a run: `--run <id>`, `--pr <n>`, `--branch <b>`, or
+   (default) the current branch of the working directory. For a PR/branch it
+   picks the newest run whose conclusion is `failure`.
+2. **Find the failed steps** via `/actions/runs/{id}/jobs` (failed jobs → failed
+   steps only).
+3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
+   supplementary since they're sparse.
+4. **Download the log archive once** and pull out each failed step's log (the
+   per-step file when present, else the whole job log).
+5. **Extract within budget**: a severity ladder (`##[error]`, `--- FAIL`,
+   `panic:`, `✘`, `error:`, …) finds the error lines; each is kept with context,
+   the head and tail are anchored, and the budget is spent error-first and
+   biased toward the end of the log — where the failure usually surfaces.
 
 ## `cifail wait` — block until CI concludes
 
 `git push && cifail wait` resolves the workflow runs of the pushed commit (HEAD
 by default), blocks until they finish, and prints a worst-of verdict. On red it
 embeds each failing step's budgeted excerpts.
-
-One flag names another target, and with `--repo` none of them needs a checkout:
-
-| Flag          | Waits on                                                              |
-| ------------- | --------------------------------------------------------------------- |
-| `--pr <n>`    | every run of the pull request's head commit                           |
-| `--sha <ref>` | every run of that commit: a full or short sha, a branch or a tag      |
-| `--run <id>`  | that one run: a `workflow_dispatch` run, a rerun, a release run       |
 
 `--run` is the handle for a run its head sha does not single out: a dispatched
 run or a rerun shares the sha with runs that finished earlier.
@@ -177,20 +166,8 @@ $ cifail wait --ndjson
  "budget":{"limit_bytes":8192,"used_bytes":5100,"omitted_lines":40}}
 ```
 
-Flags: `--repo`/`-R`, `--pr`, `--sha`, `--run`, `--timeout` (default `30m`),
-`--interval`, `--budget-bytes`, `--context`, `--json`, `--ndjson`.
-
-Without `--interval`, `wait` polls every 10 seconds while the unfinished runs
-are under 2 minutes old, every 30 seconds until they are 10 minutes old, and
-once a minute after that. A long wait then costs about 60 GitHub API requests
-an hour. `--interval <d>` fixes the pause instead.
-
-Exit codes: `0` green (or no runs triggered) · `1` red (CI failed/cancelled — a
-shell `&&` chain stops here) · `124` not concluded (the conclusion is `pending`,
-re-run the same command to resume, or `timed_out`) · `2` usage · `3` API/IO ·
-`130` interrupted (Ctrl-C). The verdict goes to stdout on `0`/`1`/`124` (even
-though `1`/`124` are nonzero); `2`/`3` use the stderr error envelope, and `130`
-prints nothing.
+Without `--interval`, `wait` polls less often the longer the runs have been
+going, so a long wait costs about 60 GitHub API requests an hour.
 
 The run list GitHub returns for a commit can lag behind the commit's check
 suites: a queued run can be missing from it while every listed run is green. So
@@ -207,6 +184,8 @@ A single call blocks at most ~9 minutes (under an agent shell's process limit);
 for longer runs it returns `pending` and you re-run `cifail wait` to continue —
 the elapsed seconds are measured from the run's start, so they stay accurate
 across re-runs.
+
+The targets, the flags and the exit codes: `cifail wait --help`.
 
 ## `cifail flake` — rerun or debug?
 
@@ -237,15 +216,10 @@ verdict is `insufficient_evidence` — the branch **base rate** is reported for
 calibration but never escalates the verdict, and `runs_examined` / `window` tell
 the agent how much history actually backed the call.
 
-Flags: `--repo`/`-R`, `--pr <n>` (instead of a run-id), `--branch-window` (default
-`20`, recent branch runs sampled for the base rate), `--max-siblings` (default
-`10`), `--ndjson`.
+v1 attributes at the step/job level over REST only; it does not parse
+test-level logs.
 
-Exit codes: **both** verdicts exit `0` — a produced judgement is a successful
-output, and the agent branches on the JSON `verdict` field. `1` means the target
-run was not red / not found (soft miss), `2` usage, `3` API/IO, `130`
-interrupted. (v1 attributes at the step/job level over REST only; it does not
-parse test-level logs.)
+The flags and the exit codes: `cifail flake --help`.
 
 ## `cifail delta` — what changed since the last green run
 
@@ -264,17 +238,13 @@ $ cifail delta 28083877791 --ndjson
 {"failing":{"run":28083877791,"sha":"abc1234","attempt":1,"url":"…"},"last_green":{"run":28083112345,"sha":"def5678","age_days":2,"url":"…"},"same_commit":false,"commit_range":{"ahead_by":3,"behind_by":0,"files_changed":12,"top_dirs":["src/api (8)",". (2)",".github/workflows (2)"],"lockfiles":[{"path":"go.sum","additions":14,"deletions":9}],"workflow_changes":[{"path":".github/workflows/ci.yml","uses_changed":["actions/setup-node v4→v5"]}]},"environment":{"actions":[{"ref":"actions/checkout@v4","green_sha":"11bd719…","failing_sha":"08c6903…","drifted":true}],"runner":{"green":"ubuntu-24.04/20250601.1.0","failing":"ubuntu-24.04/20250620.2.0","drifted":true}},"jobs":{"newly_failing":["test (ubuntu-latest, 1.26)"]},"budget":{"limit_bytes":4096,"used_bytes":2210,"omitted_items":0}}
 ```
 
-Flags: a positional run-id, `--pr N`, or `--branch B` pick the failing run
-(default: the newest failing run on the current branch); `--repo owner/repo`
-(or `-R`) overrides the origin-derived repository; `--budget-bytes` bounds the
-variable-length lists (default 4096, trimmed highest-signal-first with the
-drop count in `budget.omitted_items`); `--ndjson` emits compact JSON.
+`--budget-bytes` bounds the variable-length lists. They are trimmed
+highest-signal-first, with the drop count in `budget.omitted_items`. A degraded
+report has `last_green: null` when the branch has no green history in
+retention, and no `environment` when a log archive expired; `note` explains
+what is missing.
 
-Exit codes: any produced report exits `0` — including degraded ones
-(`last_green: null` when the branch has no green history in retention, no
-`environment` when a log archive expired; `note` explains). Branch on the
-JSON fields, not the exit code. `1` means the target run was not red / not
-found, `2` usage, `3` API/IO, `130` interrupted.
+The flags and the exit codes: `cifail delta --help`.
 
 ## Development
 
