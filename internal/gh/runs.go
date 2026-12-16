@@ -7,14 +7,10 @@ import (
 	"time"
 )
 
-// RunSummary is a workflow run's status snapshot: enough for `wait` to poll for
-// completion and compute elapsed from StartedAt, and for `delta` to diff the
-// run's head commit (HeadSHA) against another run's.
 type RunSummary struct {
 	ID int64
-	// WorkflowID is the run's workflow identity. `flake` matches same-sha
-	// siblings on it rather than the display Name, since two distinct workflows
-	// can share a name (e.g. both "CI") — a name match would be a false signal.
+	// WorkflowID is what `flake` matches siblings by, because two workflows can
+	// share a name.
 	WorkflowID int64
 	// CheckSuiteID is the check suite the run reports into: one suite per run.
 	// `wait` matches it against the commit's suites to find a run the run list
@@ -29,10 +25,8 @@ type RunSummary struct {
 	HeadSHA      string
 }
 
-// BranchRuns lists up to perPage of the most recent workflow runs on a branch
-// (newest first, single page) for the base-rate tier. The bool reports whether
-// the branch has MORE runs than were fetched, so a truncated base-rate survey
-// isn't mistaken for a full one.
+// BranchRuns returns true when the branch has more runs than perPage, so that a cut
+// survey does not pass for a full one.
 func (c *Client) BranchRuns(ctx context.Context, branch string, perPage int) ([]RunSummary, bool, error) {
 	v := url.Values{"branch": {branch}, "per_page": {fmt.Sprint(perPage)}}
 	var list apiRunList
@@ -46,8 +40,6 @@ func (c *Client) BranchRuns(ctx context.Context, branch string, perPage int) ([]
 	return out, list.TotalCount > len(out), nil
 }
 
-// RunsForSHA lists every workflow run for the head sha (any status), paginating,
-// and returns their status snapshots.
 func (c *Client) RunsForSHA(ctx context.Context, sha string) ([]RunSummary, error) {
 	var out []RunSummary
 	page := 1

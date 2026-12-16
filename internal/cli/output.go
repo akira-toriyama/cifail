@@ -11,15 +11,12 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// JSON goes to stdout only; the error envelope goes to stderr. These writers are
-// overridable in tests.
+// Variables so that tests can capture them.
 var (
 	out    io.Writer = os.Stdout
 	errOut io.Writer = os.Stderr
 )
 
-// renderResult writes the assembled result to stdout as pretty JSON, or compact
-// single-line JSON with --ndjson.
 func renderResult(r *model.Result) error {
 	if flagNDJSON {
 		printCompact(r)
@@ -29,8 +26,7 @@ func renderResult(r *model.Result) error {
 	return nil
 }
 
-// printPretty writes v as 2-space-indented JSON (HTML escaping off so log text
-// with <, >, & stays readable).
+// printPretty turns HTML escaping off, because log text is full of <, > and &.
 func printPretty(v any) {
 	fmt.Fprintln(out, string(marshal(v, true)))
 }
@@ -50,8 +46,7 @@ func marshal(v any, indent bool) []byte {
 	return bytes.TrimRight(b.Bytes(), "\n")
 }
 
-// renderError prints a structured error to stderr as {"error":{...}} so a caller
-// piping stdout to jq is unaffected, and both agents and humans can read it.
+// renderError writes to stderr, so a caller that pipes stdout to jq is unaffected.
 func renderError(ce *core.Error) {
 	type errBody struct {
 		Code    int    `json:"code"`

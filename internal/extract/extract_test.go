@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// linesOf flattens the excerpts of a step output back into their kept lines,
-// in emission order, for assertions.
 func linesOf(o StepOutput) []string {
 	var got []string
 	for _, e := range o.Excerpts {
@@ -42,9 +40,6 @@ func TestExtractStep_smallLogKeptWhole(t *testing.T) {
 }
 
 func TestExtractStep_keepsErrorOverFiller(t *testing.T) {
-	// A long log of filler with a single error buried in the middle. With a
-	// tight budget, the error line (and its context) must survive while most
-	// filler is dropped.
 	var b strings.Builder
 	for i := 0; i < 200; i++ {
 		fmt.Fprintf(&b, "filler line number %d doing routine work\n", i)
@@ -68,8 +63,7 @@ func TestExtractStep_keepsErrorOverFiller(t *testing.T) {
 }
 
 func TestExtractStep_tailBias(t *testing.T) {
-	// No error lines at all: the extractor should still anchor head and tail so
-	// the caller sees where the step started and, crucially, where it ended.
+	// No line matches, so only the two ends can show where the step stopped.
 	var b strings.Builder
 	for i := 0; i < 300; i++ {
 		fmt.Fprintf(&b, "step output line %d\n", i)
@@ -118,11 +112,9 @@ func TestExtractStep_startLinesAre1Based(t *testing.T) {
 	if len(out.Excerpts) == 0 {
 		t.Fatal("expected at least one excerpt")
 	}
-	// The first excerpt is the head, so it must start at line 1.
 	if out.Excerpts[0].StartLine != 1 {
 		t.Errorf("first excerpt should start at line 1, got %d", out.Excerpts[0].StartLine)
 	}
-	// Every excerpt's declared start line must be sane.
 	for _, e := range out.Excerpts {
 		if e.StartLine < 1 {
 			t.Errorf("excerpt start line must be >= 1, got %d", e.StartLine)
@@ -131,9 +123,8 @@ func TestExtractStep_startLinesAre1Based(t *testing.T) {
 }
 
 func TestExtractStep_emptyLogEmitsEmptyExcerpts(t *testing.T) {
-	// A missing per-step archive leaves Log=="" (collect.go). Excerpts must be a
-	// non-nil empty slice so model.FailedStep.Excerpts (no omitempty) serializes as
-	// [] not null — an agent piping `.excerpts[]` must never hit a null.
+	// collect passes an empty Log when the archive has no file for the step. Excerpts
+	// must be [] and not null, or `.excerpts[]` fails in jq.
 	out := ExtractStep(StepInput{Number: 1, Name: "s", Log: ""}, 8192, Default())
 	if out.Excerpts == nil {
 		t.Errorf("empty log left Excerpts nil; want non-nil empty slice")
@@ -141,9 +132,7 @@ func TestExtractStep_emptyLogEmitsEmptyExcerpts(t *testing.T) {
 }
 
 func TestExtractStep_zeroBudgetEmitsEmptyExcerpts(t *testing.T) {
-	// When an earlier step is budgeted last and the budget is already exhausted,
-	// nothing survives and compose() keeps no blocks. Excerpts must still be a
-	// non-nil empty slice, for the same JSON contract as above.
+	// The budget is used up before this step. Excerpts must still be [].
 	out := ExtractStep(StepInput{Number: 1, Name: "s", Log: "a\nb\nc\n"}, 0, Default())
 	if len(out.Excerpts) != 0 {
 		t.Fatalf("zero budget should keep nothing, got %d excerpts", len(out.Excerpts))
@@ -154,8 +143,6 @@ func TestExtractStep_zeroBudgetEmitsEmptyExcerpts(t *testing.T) {
 }
 
 func TestExtract_globalBudgetTailStepFirst(t *testing.T) {
-	// Two failed steps; the LAST one holds the real error. Under a global budget
-	// too small for both in full, the last step's error must survive.
 	var early, late strings.Builder
 	for i := 0; i < 200; i++ {
 		fmt.Fprintf(&early, "early step chatter %d\n", i)
@@ -170,7 +157,6 @@ func TestExtract_globalBudgetTailStepFirst(t *testing.T) {
 	if len(outs) != 2 {
 		t.Fatalf("want 2 step outputs, got %d", len(outs))
 	}
-	// Output order preserved (early first).
 	if outs[0].Number != 3 || outs[1].Number != 7 {
 		t.Errorf("step order not preserved: %d, %d", outs[0].Number, outs[1].Number)
 	}

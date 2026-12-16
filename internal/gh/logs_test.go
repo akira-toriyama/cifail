@@ -8,8 +8,6 @@ import (
 	"github.com/akira-toriyama/cifail/internal/core"
 )
 
-// zipArchive builds an in-memory run log archive from name->content entries,
-// mirroring the layout FetchLogs downloads.
 func zipArchive(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -29,9 +27,8 @@ func zipArchive(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-// The archive keys logs by the SANITIZED job name in the file path, while the
-// caller looks them up by the API DISPLAY name. normalize reconciles the two, so
-// a matrix job's whole-job and per-step logs must both resolve by display name.
+// The archive has the sanitized job name in its paths, and callers have the display
+// name.
 func TestLogArchiveResolvesByDisplayName(t *testing.T) {
 	const job = "test (ubuntu-latest, 20)"
 	a, err := parseLogZip(zipArchive(t, map[string]string{
@@ -53,9 +50,7 @@ func TestLogArchiveResolvesByDisplayName(t *testing.T) {
 	if got, ok := a.StepLog(job, 2); !ok || got != "set up job log" {
 		t.Errorf("StepLog(%q, 2) = (%q, %v), want the set-up-job step log", job, got, ok)
 	}
-	// system.txt (no numeric step prefix) is neither a job nor a step log: it must
-	// not clobber the whole-job log above, and JobLog still returns the real one.
-	// Unknown job / unknown step are clean misses, not panics.
+	// system.txt is runner diagnostics and must not replace the job log.
 	if _, ok := a.JobLog("nonexistent"); ok {
 		t.Error("JobLog(nonexistent) = ok, want miss")
 	}
@@ -64,10 +59,6 @@ func TestLogArchiveResolvesByDisplayName(t *testing.T) {
 	}
 }
 
-// normalize is the crux of the fuzzy job-name match. It is deliberately lossy
-// (lowercase + strip every non-alphanumeric run), which reconciles path
-// sanitization but can also collapse two distinct matrix names to one key — a
-// known limitation this test documents so a future change is a conscious choice.
 func TestNormalize(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"build", "build"},
@@ -80,14 +71,12 @@ func TestNormalize(t *testing.T) {
 			t.Errorf("normalize(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	// Documented collision: punctuation-only differences collapse to one key, so
-	// these distinct matrix legs share an archive slot.
+	// A known limit: these two matrix legs share one slot in the archive.
 	if normalize("test (ubuntu, 2.0)") != normalize("test (ubuntu, 20)") {
 		t.Error("expected the known normalize collision between '2.0' and '20' matrix names")
 	}
 }
 
-// A corrupt/non-zip archive body is an API/IO failure, not a panic.
 func TestParseLogZipRejectsNonZip(t *testing.T) {
 	_, err := parseLogZip([]byte("this is not a zip archive"))
 	if err == nil {

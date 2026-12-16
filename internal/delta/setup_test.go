@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A realistic 'Set up job' step log: every archive line carries an RFC3339Nano
-// timestamp prefix that must be stripped before matching.
 const setupFixture = `2026-07-01T03:04:05.1234567Z Current runner version: '2.325.0'
 2026-07-01T03:04:05.1234567Z ##[group]Operating System
 2026-07-01T03:04:05.1234567Z Ubuntu
@@ -36,8 +34,6 @@ func TestParseSetup(t *testing.T) {
 	}
 }
 
-// Version: must only count AFTER Image: — a stray Version: line earlier in the
-// log (e.g. runner version) must not be mistaken for the image version.
 func TestParseSetupVersionRequiresImageFirst(t *testing.T) {
 	s := ParseSetup("2026-07-01T03:04:05Z Version: 9.9.9\n2026-07-01T03:04:05Z Image: ubuntu-22.04\n2026-07-01T03:04:05Z Version: 20250101.2.0")
 	if s.Runner != "ubuntu-22.04/20250101.2.0" {
@@ -60,18 +56,13 @@ func TestParseSetupEmptyAndGarbage(t *testing.T) {
 }
 
 func TestDefault(t *testing.T) {
-	// Pins the default to the literal 4096: a future DefaultBudgetBytes change
-	// must consciously update this test. (The brief's `got != DefaultBudgetBytes
-	// || got != 4096` is rejected by go vet's bools check — "suspect or" — which
-	// `go test` runs by default; since got is Default().BudgetBytes ==
-	// DefaultBudgetBytes by construction, this reduced form asserts the same.)
+	// The literal, so that a change of the default has to touch this test.
 	if got := Default().BudgetBytes; got != 4096 {
 		t.Errorf("Default().BudgetBytes = %d, want 4096", got)
 	}
 }
 
-// The parser sees arbitrary log bytes (truncated archives, binary junk); it
-// must never panic and never emit half-empty resolutions.
+// The log can be truncated or binary.
 func FuzzParseSetup(f *testing.F) {
 	f.Add(setupFixture)
 	f.Add("")

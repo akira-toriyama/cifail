@@ -14,8 +14,6 @@ func greenMeta(sha string, started time.Time) *RunMeta {
 
 var now = time.Date(2026, 7, 5, 12, 0, 0, 0, time.UTC)
 
-// The flagship degrade: no green baseline still produces a report (exit 0)
-// with an explicit null last_green and a note — never an error.
 func TestBuildNoGreen(t *testing.T) {
 	r := Build(Evidence{
 		Failing: RunMeta{ID: 123, SHA: "abc", Attempt: 2, URL: "f"},
@@ -35,9 +33,7 @@ func TestBuildNoGreen(t *testing.T) {
 	}
 }
 
-// Zero-commit pivot: same sha means git has no answer — commit_range is
-// omitted even if a Comparison was (wrongly) supplied, and the note points at
-// environment drift.
+// A Comparison is passed on purpose: on the same sha it must be ignored.
 func TestBuildSameCommitPivots(t *testing.T) {
 	r := Build(Evidence{
 		Failing: RunMeta{ID: 123, SHA: "abc"},
@@ -59,8 +55,6 @@ func TestBuildSameCommitPivots(t *testing.T) {
 	}
 }
 
-// Action drift: same ref, different resolved SHA across the runs. A ref seen
-// on only one side must never count as drifted.
 func TestBuildEnvironmentDrift(t *testing.T) {
 	green := []SetupLog{{Job: "test", Text: "2026-07-01T00:00:00Z Download action repository 'actions/checkout@v4' (SHA:aaa1)\n2026-07-01T00:00:00Z Image: ubuntu-24.04\n2026-07-01T00:00:00Z Version: 20250601.1.0"}}
 	failing := []SetupLog{{Job: "test", Text: "2026-07-02T00:00:00Z Download action repository 'actions/checkout@v4' (SHA:bbb2)\n2026-07-02T00:00:00Z Download action repository 'actions/cache@v4' (SHA:ccc3)\n2026-07-02T00:00:00Z Image: ubuntu-24.04\n2026-07-02T00:00:00Z Version: 20250620.2.0"}}
@@ -91,8 +85,6 @@ func TestBuildEnvironmentDrift(t *testing.T) {
 	}
 }
 
-// Expired logs degrade environment to absent, with the gatherer's note carried
-// through — never an error, never a fabricated comparison.
 func TestBuildEnvNoteOnMissingLogs(t *testing.T) {
 	r := Build(Evidence{
 		Failing: RunMeta{ID: 1, SHA: "a"}, Green: greenMeta("b", now), Now: now,
@@ -125,8 +117,6 @@ func TestBuildNewlyFailing(t *testing.T) {
 	}
 }
 
-// The budget is a hard cap with exact accounting: with a tiny limit every list
-// empties, omitted counts every dropped item, and used stays under the limit.
 func TestBuildBudgetExactAccounting(t *testing.T) {
 	ev := Evidence{
 		Failing: RunMeta{ID: 1, SHA: "abc"}, Green: greenMeta("def", now), Now: now,
@@ -160,8 +150,6 @@ func TestBuildBudgetExactAccounting(t *testing.T) {
 	}
 }
 
-// The report's total marshalled size stays sane and lists render [] not null
-// even when everything is trimmed.
 func TestBuildTinyBudgetStillValidJSON(t *testing.T) {
 	r := Build(Evidence{
 		Failing: RunMeta{ID: 1, SHA: "a"}, Green: greenMeta("b", now), Now: now,
@@ -176,8 +164,6 @@ func TestBuildTinyBudgetStillValidJSON(t *testing.T) {
 	}
 }
 
-// A negative budget must not break the used<=limit invariant Build documents:
-// it clamps to 0 (drop everything) rather than trusting a caller to pre-validate.
 func TestBuildNegativeBudgetClamped(t *testing.T) {
 	r := Build(Evidence{
 		Failing: RunMeta{ID: 1, SHA: "a"}, Green: greenMeta("b", now), Now: now,

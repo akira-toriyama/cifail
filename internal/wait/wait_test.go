@@ -15,10 +15,7 @@ import (
 
 var epoch = time.Date(2026, 7, 3, 0, 0, 0, 0, time.UTC)
 
-// fakeClock advances Now by each Sleep; Now starts at epoch (no wall clock). Sleep
-// honors ctx cancellation (returning its error) so the cancellation path is
-// exercised without a real clock. An optional onSleep hook fires each Sleep, so a
-// test can inject a cancel between polls.
+// onSleep lets a test act between two polls, for example to cancel the context.
 type fakeClock struct {
 	t       time.Time
 	onSleep func()
@@ -39,14 +36,12 @@ func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-// fakePoller returns scripted run states per poll (last entry repeats) and canned
-// excerpts per run id.
+// fakePoller repeats the last entry of a script once it has run out.
 type fakePoller struct {
-	polls    [][]RunState
-	i        int
-	excerpts map[int64]*model.Result
-	pollErr  error
-	// suites is scripted per Suites call (last entry repeats); nil = no suites.
+	polls      [][]RunState
+	i          int
+	excerpts   map[int64]*model.Result
+	pollErr    error
 	suites     [][]Suite
 	si         int
 	suiteCalls int
@@ -56,8 +51,7 @@ type fakePoller struct {
 	clk                *fakeClock
 	limitFrom, limitTo time.Time
 	refused            int
-	// excerptCalls records the run ids Excerpts was asked for.
-	excerptCalls []int64
+	excerptCalls       []int64
 }
 
 func (p *fakePoller) Target(context.Context) (string, error) {
@@ -67,7 +61,6 @@ func (p *fakePoller) Target(context.Context) (string, error) {
 	return "sha", nil
 }
 
-// limited answers the next request with a rate limit while one is scripted.
 func (p *fakePoller) limited() error {
 	if p.clk == nil || !p.clk.Now().Before(p.limitTo) || p.clk.Now().Before(p.limitFrom) {
 		return nil
@@ -247,9 +240,7 @@ func TestNoRuns(t *testing.T) {
 }
 
 func TestNoRunsEmitsEmptyRunsArray(t *testing.T) {
-	// A no_runs verdict must serialize runs as [] (not null): every other verdict
-	// path fills Runs via summaries() (a non-nil make), and an agent piping
-	// `.runs[]` through jq hits "Cannot iterate over null" on a bare null.
+	// Runs must be [] and not null, or `.runs[]` fails in jq.
 	o := opts()
 	o.StartupGrace = 30 * time.Second
 	p := &fakePoller{polls: [][]RunState{{}}}
@@ -293,9 +284,8 @@ func TestPollErrorPropagates(t *testing.T) {
 }
 
 func TestTransientEmptyAfterRunsDoesNotFalseNoRuns(t *testing.T) {
-	// Runs appear (in_progress), then a poll returns empty (GitHub list
-	// eventual-consistency). Must NOT read as no_runs/green; keep waiting and hit
-	// the per-call ceiling.
+	// GitHub's run list is eventually consistent: a run can drop out of it again. That
+	// must not read as no_runs.
 	o := opts()
 	o.StartupGrace = 30 * time.Second
 	o.MaxBlock = 100 * time.Second
@@ -313,9 +303,8 @@ func TestTransientEmptyAfterRunsDoesNotFalseNoRuns(t *testing.T) {
 }
 
 func TestTimeoutMeasuredFromIncompleteRun(t *testing.T) {
-	// An earlier chain leg completed long ago; a later leg is still running from
-	// ~now. The deadline must track the running leg, not fire off the old leg's
-	// start.
+	// An earlier run of a workflow chain finished long ago. The deadline must count
+	// from the run that is still going.
 	oldDone := RunState{ID: 1, Name: "build", Status: "completed", Conclusion: "success",
 		StartedAt: epoch.Add(-40 * time.Minute)}
 	later := RunState{ID: 2, Name: "release", Status: "in_progress", StartedAt: epoch}
@@ -332,8 +321,8 @@ func TestTimeoutMeasuredFromIncompleteRun(t *testing.T) {
 }
 
 func TestQueuedRunDoesNotFalseTimeout(t *testing.T) {
-	// A queued run has a zero StartedAt; the overall deadline must not fire off a
-	// bogus huge elapsed. It should keep polling and hit the per-call ceiling.
+	// A queued run has no start yet. Counted from the zero time, it would be past any
+	// deadline.
 	queued := RunState{ID: 1, Name: "ci", Status: "queued"} // StartedAt zero
 	o := opts()
 	o.MaxBlock = 50 * time.Second
@@ -348,8 +337,6 @@ func TestQueuedRunDoesNotFalseTimeout(t *testing.T) {
 }
 
 func TestCancelledBeforePollReturnsCtxErr(t *testing.T) {
-	// A Ctrl-C that lands before (or between) polls: Run must abandon the loop and
-	// surface ctx.Err() rather than an empty/green verdict.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	p := &fakePoller{polls: [][]RunState{{running(1, "ci")}}}
@@ -363,9 +350,6 @@ func TestCancelledBeforePollReturnsCtxErr(t *testing.T) {
 }
 
 func TestCancelledDuringSleepReturnsCtxErr(t *testing.T) {
-	// The runs are still going, so Run reaches the inter-poll Sleep; the interrupt
-	// arrives there (onSleep cancels). Sleep must return ctx.Err() and Run must
-	// propagate it instead of blocking out the interval.
 	ctx, cancel := context.WithCancel(context.Background())
 	clk := newClock()
 	clk.onSleep = cancel
@@ -519,8 +503,6 @@ func TestPollIntervalWidensWithTheWait(t *testing.T) {
 	}
 }
 
-// sleepsOf runs one call against a run that never finishes and returns the
-// pauses it took.
 func sleepsOf(t *testing.T, started time.Time, interval time.Duration) []time.Duration {
 	t.Helper()
 	clk := newClock()
@@ -547,14 +529,10 @@ func repeat(d time.Duration, n int) []time.Duration {
 }
 
 func TestRunWithoutIntervalPollsByTheAgeOfTheRuns(t *testing.T) {
-	// A run that starts with the call: 10s for its first two minutes, then 30s
-	// up to the per-call ceiling of 540s.
 	fresh := sleepsOf(t, epoch, 0)
 	if want := append(repeat(10*time.Second, 12), repeat(30*time.Second, 14)...); !slices.Equal(fresh, want) {
 		t.Errorf("fresh run: slept %v, want %v", fresh, want)
 	}
-	// A call that resumes a wait on a run 15 minutes old polls once a minute
-	// from its first pause.
 	old := sleepsOf(t, epoch.Add(-15*time.Minute), 0)
 	if want := repeat(time.Minute, 9); !slices.Equal(old, want) {
 		t.Errorf("old run: slept %v, want %v", old, want)

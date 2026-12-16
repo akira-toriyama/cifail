@@ -5,25 +5,21 @@ package version
 
 import "runtime/debug"
 
-// These are injected by the linker at release/build time. Do not set them here.
-// "dev" is the only value a plain `go build` (no ldflags) should ever show.
+// Set only by the linker. A value written here would go stale.
 var (
 	Version = "dev" // release tag, e.g. v0.1.0
 	Commit  = ""    // git SHA (goreleaser {{.Commit}} / build.sh)
 	Date    = ""    // build timestamp (goreleaser {{.Date}})
 )
 
-// Info is the resolved build identity, with debug.ReadBuildInfo() filling the
-// commit/date when a bare `go build`/`go install` left the ldflags unset.
 type Info struct {
 	Version string `json:"version"`
 	Commit  string `json:"commit,omitempty"`
 	Date    string `json:"date,omitempty"`
 }
 
-// Resolve returns the build identity. When Commit/Date were not stamped by the
-// linker (a bare `go install`), it falls back to the VCS stamps the Go
-// toolchain embeds in the binary — so even un-stamped builds are identifiable.
+// Resolve falls back to the VCS stamps Go embeds, so that a plain `go install` build
+// can still be told apart.
 func Resolve() Info {
 	info := Info{Version: Version, Commit: Commit, Date: Date}
 	if info.Commit != "" && info.Date != "" {
@@ -48,8 +44,6 @@ func Resolve() Info {
 	return info
 }
 
-// String renders the build identity as a single human line, e.g.
-// "cifail v0.1.0 (abc1234, 2026-07-03T00:00:00Z)".
 func (i Info) String() string {
 	s := i.Version
 	switch {

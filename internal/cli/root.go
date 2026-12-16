@@ -1,7 +1,4 @@
-// Package cli is cifail's cobra adapter: it parses flags, drives the collect
-// pipeline, and renders the result (pretty JSON by default, compact with
-// --ndjson; wait prints text unless asked for JSON) — mapping everything to
-// cifail's exit-code contract. It holds no
+// Package cli is cifail's cobra adapter: flags, output and exit codes. It holds no
 // extraction logic; that lives in internal/{gh,collect,extract}.
 package cli
 
@@ -30,17 +27,9 @@ var (
 	flagNDJSON  bool
 )
 
-// Execute builds the root command, runs it, and maps the result to cifail's
-// exit-code contract:
-//
-//	0 extracted / 1 no failing run / 2 usage|bad input / 3 API|IO / 130 interrupted
-//
-// On a non-zero exit it prints {"error":{...}} to stderr, keeping stdout pure.
-//
-// A root context is derived from SIGINT/SIGTERM so a Ctrl-C cancels the in-flight
-// work (subprocesses and HTTP requests) rather than orphaning it; once cancelled
-// we restore the default signal disposition so a second Ctrl-C hard-kills instead
-// of being swallowed if graceful shutdown wedges.
+// Execute cancels the work in flight on the first SIGINT or SIGTERM, so no
+// subprocess outlives it. The second one gets the default signal behaviour back and
+// kills the process, in case the shutdown hangs.
 func Execute() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -51,17 +40,14 @@ func Execute() int {
 	return finish(newRootCmd().ExecuteContext(ctx))
 }
 
-// finish maps a returned error to the exit-code contract and renders the stderr
-// envelope — unless the error is Silent (wait already wrote its verdict to
-// stdout and needs only a nonzero exit code).
 func finish(err error) int {
 	if err == nil {
 		return int(core.CodeOK)
 	}
 	ce := core.AsError(err)
 	if ce == nil {
-		// A bare error here is a cobra parse/usage problem, which is a usage
-		// error by contract.
+		// Every error of cifail's own is a *core.Error, so a bare one is cobra
+		// rejecting the arguments.
 		ce = &core.Error{Code: core.CodeUsage, Msg: err.Error()}
 	}
 	if !ce.Silent {
@@ -128,7 +114,6 @@ func newRootCmd() *cobra.Command {
 	return root
 }
 
-// runExtract is the root command: resolve the target, collect, render.
 func runExtract(cmd *cobra.Command, args []string) error {
 	if flagBudget <= 0 {
 		return core.Usagef("--budget-bytes must be positive, got %d", flagBudget)
@@ -169,8 +154,6 @@ func runExtract(cmd *cobra.Command, args []string) error {
 	return renderResult(result)
 }
 
-// resolveTarget picks the run target from the flags, defaulting to the current
-// branch when none of --run/--pr/--branch is set.
 func resolveTarget(ctx context.Context, dir string) (gh.Target, error) {
 	switch {
 	case flagRun != 0:
@@ -188,9 +171,7 @@ func resolveTarget(ctx context.Context, dir string) (gh.Target, error) {
 	}
 }
 
-// interruptOr maps err to cifail's silent interrupt exit (130) when ctx was
-// cancelled by a signal — so a Ctrl-C during an in-flight request reads as a user
-// abort, not a spurious API error — and returns err unchanged otherwise.
+// interruptOr keeps a Ctrl-C during a request from reading as an API error.
 func interruptOr(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return &core.Error{Code: core.CodeInterrupted, Silent: true}
@@ -198,9 +179,7 @@ func interruptOr(ctx context.Context, err error) error {
 	return err
 }
 
-// version flags. Like wait's --ndjson, the version subcommand owns its flag on
-// its own flagset: root's --ndjson is a LOCAL (not persistent) flag, so a shared
-// one would not reach this subcommand — `cifail version --ndjson` would error.
+// version owns its --ndjson: root's is a local flag and does not reach a subcommand.
 var versionNDJSON bool
 
 func newVersionCmd() *cobra.Command {

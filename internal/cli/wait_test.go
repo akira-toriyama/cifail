@@ -68,8 +68,6 @@ func TestRunWaitRejectsBadFlags(t *testing.T) {
 	}
 }
 
-// --run, --pr and --sha each name the target, so two at once is a usage error —
-// decided before any network call.
 func TestRunWaitRejectsTwoTargets(t *testing.T) {
 	cases := []struct {
 		name string
@@ -188,8 +186,6 @@ func TestRepoFlagHasShorthandR(t *testing.T) {
 	}
 }
 
-// GitHub's head_sha filter matches only the lowercase sha, so a valid uppercase
-// one must be accepted AND canonicalized — else it silently reads as no_runs.
 func TestNormalizeSHA(t *testing.T) {
 	const lower = "1c27b08e9d3a4f5061728394a5b6c7d8e9f00112"
 	upper := strings.ToUpper(lower)
@@ -219,11 +215,9 @@ func TestNormalizeSHA(t *testing.T) {
 
 func TestInterruptOr(t *testing.T) {
 	boom := core.APIf("boom")
-	// Live ctx: the underlying error passes through untouched.
 	if got := interruptOr(context.Background(), boom); !errors.Is(got, boom) {
 		t.Errorf("live ctx: got %v, want the original error", got)
 	}
-	// Cancelled ctx: the error is replaced by a silent 130 interrupt.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	got := interruptOr(ctx, boom)
@@ -236,15 +230,11 @@ func TestInterruptOr(t *testing.T) {
 func TestRealClockSleepCancels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	// A minute-long sleep on a cancelled ctx must return ~immediately with the
-	// ctx error, not block — this is what makes `wait` interruptible.
 	if err := (realClock{}).Sleep(ctx, time.Minute); !errors.Is(err, context.Canceled) {
 		t.Errorf("Sleep on cancelled ctx = %v, want context.Canceled", err)
 	}
 }
 
-// withWaitFlags seeds valid wait flags and registers their reset as a t.Cleanup,
-// composing teardown through a helper instead of a per-test defer.
 func withWaitFlags(t *testing.T) {
 	t.Helper()
 	resetWaitFlags()

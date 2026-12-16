@@ -150,22 +150,15 @@ func runWait(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// waitResolver is the gh IO resolveWaitSHA needs, so the flag-to-target mapping
-// is tested without a network.
 type waitResolver interface {
 	Run(ctx context.Context, runID int64) (gh.RunSummary, error)
 	PullHeadSHA(ctx context.Context, pr int) (string, error)
 	ResolveCommit(ctx context.Context, ref string) (string, error)
 }
 
-// resolveWaitSHA maps the target flags to the full commit sha the verdict
-// reports: the run's head for --run, the pull request's head for --pr, --sha
-// resolved, or HEAD of dir.
-//
-// GitHub's head_sha run filter matches only the full 40-char LOWERCASE sha: a
-// short one silently returns zero runs (a false green) and an uppercase one is
-// likewise unmatched. So a full sha is canonicalized to lowercase, and anything
-// else goes through the commits API, which returns the canonical form.
+// resolveWaitSHA returns the full lowercase sha, because GitHub's head_sha filter
+// matches nothing else: for a short or an uppercase sha it returns zero runs, which
+// would read as green.
 func resolveWaitSHA(ctx context.Context, r waitResolver, dir string) (string, error) {
 	switch {
 	case waitRun != 0:
@@ -196,8 +189,7 @@ func countSet(flags ...bool) int {
 	return n
 }
 
-// waitPoller adapts the gh client + extract config to wait.Poller. runID picks
-// the one-run target; otherwise it polls every run of sha, which Target sets.
+// waitPoller watches the one run runID, or every run of sha when runID is 0.
 type waitPoller struct {
 	c     *gh.Client
 	cfg   extract.Config
@@ -260,8 +252,7 @@ func (p *waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, 
 	return collect.Collect(ctx, p.c, gh.Target{RunID: runID}, p.cfg)
 }
 
-// normalizeSHA reports whether s is a full 40-character hex commit sha and
-// returns it lowercased (see resolveWaitSHA for why the case matters).
+// normalizeSHA lowercases a full sha (see resolveWaitSHA for why the case matters).
 func normalizeSHA(s string) (string, bool) {
 	if !isFullSHA(s) {
 		return "", false
@@ -282,8 +273,7 @@ func isFullSHA(s string) bool {
 	return true
 }
 
-// realClock is the production Clock. Sleep waits on ctx too, so a Ctrl-C returns
-// promptly (with ctx.Err()) instead of blocking out the full poll interval.
+// realClock's Sleep waits on ctx too, so a Ctrl-C does not sit out the poll interval.
 type realClock struct{}
 
 func (realClock) Now() time.Time { return time.Now() }

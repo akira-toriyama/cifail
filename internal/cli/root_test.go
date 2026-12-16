@@ -21,8 +21,6 @@ func resetRootFlags() {
 	flagBudget, flagContext = extract.Default().BudgetBytes, extract.Default().Context
 }
 
-// resolveTarget honors --run over --pr over --branch; only with none set does it
-// fall back to the current branch (which needs IO and is not exercised here).
 func TestResolveTargetPrecedence(t *testing.T) {
 	withRootFlags(t)
 	cases := []struct {
@@ -52,8 +50,6 @@ func TestResolveTargetPrecedence(t *testing.T) {
 	}
 }
 
-// runExtract rejects an invalid budget/context before any network work — a usage
-// error (exit 2), mirroring the other subcommands' flag guards.
 func TestRunExtractRejectsBadFlags(t *testing.T) {
 	withRootFlags(t)
 	cases := []struct {

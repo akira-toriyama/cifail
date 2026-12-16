@@ -13,8 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// flake flags. Like wait/version, this subcommand owns its own --ndjson: root's
-// is a LOCAL (not persistent) flag, so a shared one would not reach the child.
+// flake owns its --ndjson: root's is a local flag and does not reach a subcommand.
 var (
 	flakeRepo         string
 	flakePR           int
@@ -54,7 +53,6 @@ func newFlakeCmd() *cobra.Command {
 }
 
 func runFlake(cmd *cobra.Command, args []string) error {
-	// Entry grammar: exactly one of a positional <run-id> or --pr.
 	hasRunID, hasPR := len(args) == 1, flakePR != 0
 	switch {
 	case hasRunID && hasPR:
@@ -92,8 +90,6 @@ func runFlake(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return interruptOr(ctx, err)
 	}
-	// ResolveRun returns the target's newest FAILING run; a non-failing / absent
-	// run is a NoFailuref (soft miss, exit 1) — flake only judges red runs.
 	run, err := client.ResolveRun(ctx, target)
 	if err != nil {
 		return interruptOr(ctx, err)
@@ -114,16 +110,14 @@ func runFlake(cmd *cobra.Command, args []string) error {
 	} else {
 		printPretty(v)
 	}
-	// Both verdicts exit 0; this guards only a typo'd verdict string (an internal
-	// bug), mirroring wait — the JSON is already on stdout so keep it silent.
+	// Both verdicts exit 0. Another code means an unknown verdict string, a bug in
+	// cifail. The JSON is already on stdout, so the error is silent.
 	if code := flake.ExitCode(v); code != core.CodeOK {
 		return &core.Error{Code: code, Silent: true}
 	}
 	return nil
 }
 
-// flakeProber is the slice of gh.Client that buildEvidence needs; injecting it
-// keeps the fan-out unit-testable with a fake (gh.Client satisfies it as-is).
 type flakeProber interface {
 	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
 	AttemptJobs(ctx context.Context, runID int64, attempt int) []gh.JobResult
@@ -131,9 +125,7 @@ type flakeProber interface {
 	BranchRuns(ctx context.Context, branch string, perPage int) ([]gh.RunSummary, bool, error)
 }
 
-// buildEvidence gathers the run history flake.Decide reasons over: the target's
-// jobs, its prior attempts, the same-sha siblings (capped), and the branch base
-// rate. All IO lives here; the decision stays pure.
+// buildEvidence does all the IO, so that flake.Decide can stay pure.
 func buildEvidence(ctx context.Context, p flakeProber, run model.Run, cfg flake.Config) (flake.Evidence, error) {
 	ev := flake.Evidence{
 		RunID: run.ID, HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch,
@@ -141,14 +133,12 @@ func buildEvidence(ctx context.Context, p flakeProber, run model.Run, cfg flake.
 		Event: run.Event, RunAttempt: run.Attempt, HTMLURL: run.HTMLURL,
 	}
 
-	// Target jobs (latest attempt) — the failing set + the passing baseline.
 	target, err := p.AllJobs(ctx, run.ID)
 	if err != nil {
 		return flake.Evidence{}, err
 	}
 	ev.TargetJobs = toJobConclusions(target)
 
-	// Prior attempts 1..RunAttempt-1 (best-effort: a never-rerun run has none).
 	for n := 1; n < run.Attempt; n++ {
 		jobs := p.AttemptJobs(ctx, run.ID, n)
 		if jobs == nil {
@@ -157,7 +147,6 @@ func buildEvidence(ctx context.Context, p flakeProber, run model.Run, cfg flake.
 		ev.PriorAttempts = append(ev.PriorAttempts, flake.Attempt{Number: n, Jobs: toJobConclusions(jobs)})
 	}
 
-	// Same-sha siblings (completed only, target excluded, fan-out capped).
 	siblings, err := p.RunsForSHA(ctx, run.HeadSHA)
 	if err != nil {
 		return flake.Evidence{}, err
@@ -179,7 +168,6 @@ func buildEvidence(ctx context.Context, p flakeProber, run model.Run, cfg flake.
 		})
 	}
 
-	// Branch base rate over completed runs in the window (informational tier).
 	if run.HeadBranch != "" {
 		runs, capped, err := p.BranchRuns(ctx, run.HeadBranch, cfg.BranchWindow)
 		if err != nil {
@@ -201,8 +189,8 @@ func buildEvidence(ctx context.Context, p flakeProber, run model.Run, cfg flake.
 		}
 	}
 
-	// The best-effort attempt fetches swallow cancellation; surface a Ctrl-C that
-	// landed mid-gather as a silent 130 rather than a bogus verdict at exit 0.
+	// The best-effort fetches above swallow a cancellation. Without this check a
+	// Ctrl-C would end in a bogus verdict and exit 0.
 	if ctx.Err() != nil {
 		return flake.Evidence{}, ctx.Err()
 	}

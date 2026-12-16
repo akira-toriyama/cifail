@@ -6,14 +6,11 @@ import (
 	"net/url"
 )
 
-// compareFilesCap is the compare API's hard limit on listed files; hitting it
-// means the file survey may be incomplete and must be reported as such.
+// compareFilesCap is the compare API's own limit on listed files.
 const compareFilesCap = 300
 
-// Comparison summarises base...head: how far head is ahead/behind base and
-// which files changed. BehindBy > 0 means head's history LOST commits base had
-// (a rebase / force-push signal). Capped reports the compare API's 300-file
-// listing limit so a truncated survey isn't mistaken for a full one.
+// Comparison with BehindBy > 0 means that head lost commits base had: a rebase or a
+// force-push. Capped means that files may be missing from the list.
 type Comparison struct {
 	AheadBy      int
 	BehindBy     int
@@ -22,8 +19,7 @@ type Comparison struct {
 	Capped       bool
 }
 
-// ComparedFile is one changed file with its diff stat and (when the API sends
-// one — it omits patches for large/binary files) its unified patch text.
+// ComparedFile has no Patch for a large or binary file: the API leaves it out.
 type ComparedFile struct {
 	Path      string
 	Additions int
@@ -45,7 +41,6 @@ type apiComparison struct {
 	Files        []apiCompareFile `json:"files"`
 }
 
-// CompareCommits fetches the two-dot comparison base...head.
 func (c *Client) CompareCommits(ctx context.Context, base, head string) (Comparison, error) {
 	path := c.repoPath(fmt.Sprintf("/compare/%s...%s", url.PathEscape(base), url.PathEscape(head)))
 	var cmp apiComparison

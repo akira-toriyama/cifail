@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// boundedInt maps an arbitrary fuzzed int into [0, max] without overflow.
 func boundedInt(n, max int) int {
 	if n < 0 {
 		n = -(n + 1) // avoids math.MinInt negation overflow
@@ -17,8 +16,6 @@ func boundedInt(n, max int) int {
 	return n % (max + 1)
 }
 
-// FuzzBuild guards the pure invariants: never panic, budget never exceeded,
-// same_commit iff the shas match, and the always-present arrays stay non-nil.
 func FuzzBuild(f *testing.F) {
 	f.Add("abc", "abc", 4096, 3, 2, 2, true)
 	f.Add("abc", "def", 1, 5, 3, 4, true)

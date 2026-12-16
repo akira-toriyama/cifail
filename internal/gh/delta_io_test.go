@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// delta needs the run's workflow identity to find "the last green run of the
-// SAME workflow" — matching by display name is rename-fragile, so ResolveRun
-// must carry workflow_id through.
 func TestResolveRunCarriesWorkflowID(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/runs/42") {
@@ -33,8 +30,6 @@ func TestResolveRunCarriesWorkflowID(t *testing.T) {
 	}
 }
 
-// delta diffs the green run's commit against the failing run's, so run
-// summaries must keep the head sha the API already sends.
 func TestBranchRunsCarryHeadSHA(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -53,9 +48,6 @@ func TestBranchRunsCarryHeadSHA(t *testing.T) {
 	}
 }
 
-// LastGreenRun asks the workflow-scoped runs endpoint so the server filters by
-// workflow AND status — one call, no client-side window that could miss older
-// greens.
 func TestLastGreenRun(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/workflows/7/runs") {
@@ -81,8 +73,6 @@ func TestLastGreenRun(t *testing.T) {
 	}
 }
 
-// A branch with no green history is a legitimate degrade for delta (report
-// with last_green: null, exit 0) — so "none found" must be ok=false, NOT an error.
 func TestLastGreenRunNotFound(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -100,8 +90,6 @@ func TestLastGreenRunNotFound(t *testing.T) {
 	}
 }
 
-// CompareCommits is delta's commit_range source: base = green sha, head =
-// failing sha. behind_by > 0 is the rebase/force-push hidden-delta signal.
 func TestCompareCommits(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/compare/def...abc") {

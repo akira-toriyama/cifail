@@ -11,9 +11,8 @@ import (
 	"github.com/akira-toriyama/cifail/internal/core"
 )
 
-// statusError maps GitHub's non-200 responses to actionable messages. The
-// discriminator between "rate limited" and "no access" on a 403 is the
-// X-RateLimit-Remaining header, and every case must be a CodeAPI error.
+// Only the X-RateLimit-Remaining header tells a rate limit from missing access on a
+// 403.
 func TestStatusError(t *testing.T) {
 	cases := []struct {
 		name       string

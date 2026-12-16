@@ -45,8 +45,7 @@ homebrew_casks:
     # The binary is unsigned; strip the quarantine xattr on macOS so Gatekeeper
     # allows launch. Homebrew's declarative steps DSL (`postflight_steps`,
     # brew 6f0b2e2 2026-05-24): GoReleaser 2.19 deprecated the Ruby `install:`
-    # block and `goreleaser check` exits 2 over it at 2.20.0. Same block as
-    # glyph's (#359) and furrow's (#562).
+    # block and `goreleaser check` exits 2 over it at 2.20.0.
     hooks:
       post:
         install_steps: |
@@ -59,8 +58,5 @@ release:
   # clients while homebrew_casks above has ALREADY pushed the new version to
   # the tap in this same run — so every draft is a window where
   # `brew install` is broken, bounded only by how soon a human remembers to
-  # publish. cifail sat unpublished for 17 days that way. pare and rundiff
-  # never had the window; this matches them, and the notes no longer need a
-  # human pass since glyph generates and escapes them (t-8hqn) and
-  # pr-verdict previews them at PR time.
+  # publish. It stayed open for 17 days once.
   draft: false

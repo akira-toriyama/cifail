@@ -85,16 +85,13 @@ func TestBuildEvidence(t *testing.T) {
 	if !ev.Branch.Capped {
 		t.Errorf("branch capped flag not propagated")
 	}
-	// Sanity: attempt 1 and sibling 200 both passed the failing job -> likely_flaky.
 	if v := flake.Decide(ev); v.Verdict != flake.VerdictLikelyFlaky {
 		t.Errorf("decided %q, want likely_flaky", v.Verdict)
 	}
 }
 
-// End-to-end guard for the workflow_id gate: a same-sha sibling from a DIFFERENT
-// workflow that happens to share the display name must NOT count as divergence.
-// This is the case that FAILS under the old name-matching gate (both named "CI")
-// and passes only when the gate keys on workflow_id.
+// Both workflows are named "CI": matching by name would count the other one's pass as
+// divergence.
 func TestBuildEvidenceSiblingMatchedByWorkflowID(t *testing.T) {
 	const failing = "test (ubuntu-latest, 20)"
 	run := model.Run{ID: 1, WorkflowID: 42, HeadSHA: "sha", HeadBranch: "main", Name: "CI", Event: "push", Attempt: 1}
@@ -104,7 +101,6 @@ func TestBuildEvidenceSiblingMatchedByWorkflowID(t *testing.T) {
 			2: {{Name: failing, Conclusion: "success"}}, // the sibling "passed" the failing job
 		},
 		siblings: []gh.RunSummary{
-			// Same display name "CI", DIFFERENT workflow id -> a different workflow.
 			{ID: 2, WorkflowID: 99, Name: "CI", Status: "completed", Conclusion: "success", Event: "push"},
 		},
 	}
@@ -118,7 +114,6 @@ func TestBuildEvidenceSiblingMatchedByWorkflowID(t *testing.T) {
 		t.Fatalf("verdict = %q, want insufficient — a same-named but different-workflow sibling must not count", v.Verdict)
 	}
 
-	// Same sha, SAME workflow id -> genuine same-workflow divergence -> likely_flaky.
 	f.siblings[0].WorkflowID = 42
 	ev, err = buildEvidence(context.Background(), f, run, cfg)
 	if err != nil {

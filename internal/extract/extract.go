@@ -1,8 +1,5 @@
-// Package extract turns a failed step's raw CI log into a small, high-signal set
-// of excerpts that fit a byte budget. It is pure (no IO): the gh layer hands it
-// log text, and it applies the severity ladder plus a budget algorithm that
-// keeps error lines (with context) and anchors the head and tail, biased toward
-// the end of the log where the failure usually surfaces.
+// Package extract cuts a step log to the lines that fit a byte budget. It does no IO.
+// It leans toward the end of the log, where a failure usually shows.
 package extract
 
 import (
@@ -13,8 +10,6 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// Config tunes the extraction. Zero values are not meaningful; use Default and
-// override fields as needed.
 type Config struct {
 	BudgetBytes int // total bytes of log content to keep (across all steps in Extract)
 	Context     int // lines of context kept on each side of a matched error line
@@ -27,14 +22,12 @@ func Default() Config {
 	return Config{BudgetBytes: 8192, Context: 3, Head: 8, Tail: 12, Floor: 3}
 }
 
-// StepInput is one failed step's raw log (as returned in the run log archive).
 type StepInput struct {
 	Number int
 	Name   string
 	Log    string
 }
 
-// StepOutput is the budgeted result for one step.
 type StepOutput struct {
 	Number       int
 	Name         string
@@ -43,11 +36,9 @@ type StepOutput struct {
 	UsedBytes    int
 }
 
-// tsPrefix matches the RFC3339Nano UTC timestamp GitHub prepends to every raw
-// log line ("2026-07-03T00:00:00.1234567Z <content>"), so it can be stripped.
 var tsPrefix = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s`)
 
-// line categories, ordered so a contiguous run takes the strongest reason.
+// Ordered: a run of lines takes the strongest reason among them.
 const (
 	catNone = iota
 	catHead
@@ -55,14 +46,11 @@ const (
 	catMatch
 )
 
-// Extract budgets Config.BudgetBytes across the given failed steps and returns
-// a per-step result plus the aggregate budget. The LAST step gets first claim
-// on the budget (tail-bias across steps: the step that killed the run matters
-// most); earlier steps take what remains. Output order matches the input.
+// Extract gives the last step the first claim on the budget, because the step that
+// ended the run matters most. The output keeps the order of the input.
 func Extract(steps []StepInput, cfg Config) ([]StepOutput, model.Budget) {
 	outs := make([]StepOutput, len(steps))
 	remaining := cfg.BudgetBytes
-	// Walk steps back-to-front so the final failing step is budgeted first.
 	for i := len(steps) - 1; i >= 0; i-- {
 		out := ExtractStep(steps[i], remaining, cfg)
 		remaining -= out.UsedBytes
@@ -79,10 +67,8 @@ func Extract(steps []StepInput, cfg Config) ([]StepOutput, model.Budget) {
 	return outs, budget
 }
 
-// ExtractStep pares one step's log down to the given byte budget. The whole log
-// is returned when it already fits; otherwise it reserves a floor of head/tail
-// anchors, then fills the remaining budget with error blocks (severity desc,
-// latest first), then expands the head/tail anchors with anything left.
+// ExtractStep reserves a few lines at both ends before the errors compete, so that a
+// log full of matches still shows where it started and where it ended.
 func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
 	lines := splitLog(step.Log)
 	n := len(lines)
@@ -107,8 +93,6 @@ func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
 	cat := make([]int, n)
 	used := 0
 
-	// add includes line i if it still fits the budget; it records the strongest
-	// category seen for that line.
 	add := func(i, c int) {
 		if i < 0 || i >= n {
 			return
@@ -129,7 +113,7 @@ func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
 	head := clamp(cfg.Head, floor, n)
 	tail := clamp(cfg.Tail, floor, n)
 
-	// 1) Reserve the head/tail FLOOR first so both ends are always anchored.
+	// 1) The floor at both ends.
 	for i := 0; i < floor; i++ {
 		add(i, catHead)
 	}
@@ -137,17 +121,16 @@ func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
 		add(i, catTail)
 	}
 
-	// 2) Fill with error blocks: highest severity first, latest first (tail-bias
-	//    among equally-severe errors). Within a block, keep lines closest to the
-	//    peak first so a partial fit still centers on the error.
+	// 2) Error blocks, the most severe first and the latest first among equals.
+	//    Within a block the lines nearest the peak go first, so a block that only
+	//    partly fits still shows the error.
 	for _, blk := range matchBlocks(lines, cfg.Context) {
 		for _, i := range blk.byImportance() {
 			add(i, catMatch)
 		}
 	}
 
-	// 3) Expand the anchors with whatever budget remains: head forward, tail
-	//    backward (keeping the latest lines).
+	// 3) What is left widens both ends.
 	for i := floor; i < head; i++ {
 		add(i, catHead)
 	}
@@ -165,15 +148,12 @@ func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
 	return out
 }
 
-// block is a contiguous window of lines around one or more matched error lines.
 type block struct {
 	start, end int // [start, end)
 	peak       int // index of the highest-severity line in the block
 	sev        int // that peak severity
 }
 
-// byImportance orders a block's line indices by proximity to its peak (closest
-// first), so a partial budget still captures the error and its nearest context.
 func (b block) byImportance() []int {
 	idx := make([]int, 0, b.end-b.start)
 	for i := b.start; i < b.end; i++ {
@@ -189,9 +169,6 @@ func (b block) byImportance() []int {
 	return idx
 }
 
-// matchBlocks finds error lines via the severity ladder, expands each by context
-// lines, merges overlapping windows, and returns the blocks ordered for budget
-// filling: highest severity first, then latest first.
 func matchBlocks(lines []string, context int) []block {
 	type hit struct{ i, sev int }
 	var hits []hit
@@ -209,7 +186,6 @@ func matchBlocks(lines []string, context int) []block {
 		start := clamp(h.i-context, 0, n)
 		end := clamp(h.i+context+1, 0, n)
 		if k := len(blocks) - 1; k >= 0 && start <= blocks[k].end {
-			// overlaps/adjacent: merge, tracking the strongest peak.
 			if end > blocks[k].end {
 				blocks[k].end = end
 			}
@@ -230,8 +206,6 @@ func matchBlocks(lines []string, context int) []block {
 	return blocks
 }
 
-// compose turns the keep set into contiguous excerpt blocks in log order, each
-// tagged with the strongest reason among its lines.
 func compose(lines []string, keep []bool, cat []int) []model.Excerpt {
 	excerpts := make([]model.Excerpt, 0) // non-nil so a fully-omitted step serializes [] not null
 	i := 0
@@ -270,9 +244,8 @@ func reasonName(c int) string {
 	}
 }
 
-// splitLog splits raw log text into lines and strips the leading Actions
-// timestamp from each. A single trailing empty line (from a final newline) is
-// dropped so it doesn't count against the budget.
+// splitLog drops the empty line after a final newline, so it does not count against
+// the budget.
 func splitLog(s string) []string {
 	// GitHub starts some log files with a byte order mark, which would keep
 	// tsPrefix from matching the first line.

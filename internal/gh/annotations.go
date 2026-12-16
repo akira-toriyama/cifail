@@ -7,7 +7,6 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// apiAnnotation is the Checks-API annotation shape.
 type apiAnnotation struct {
 	Path            string `json:"path"`
 	StartLine       int    `json:"start_line"`
@@ -17,11 +16,9 @@ type apiAnnotation struct {
 	Message         string `json:"message"`
 }
 
-// Annotations fetches the Checks annotations for a job. A workflow job maps to a
-// check run of the SAME id, so the check-run annotations endpoint takes the job
-// id directly. These are free and tiny but sparse (present only when a problem
-// matcher fired), so this is best-effort: on any error it returns nil rather
-// than failing the whole extraction.
+// Annotations can take the job id because a job's check run has the same id. It is
+// best-effort and returns nil on any error: most jobs have no annotation, and the
+// excerpts stand without one.
 func (c *Client) Annotations(ctx context.Context, jobID int64) []model.Annotation {
 	var raw []apiAnnotation
 	if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/check-runs/%d/annotations", jobID)), &raw); err != nil {

@@ -13,8 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// delta flags. Like wait/flake, this subcommand owns its own --ndjson: root's
-// is a LOCAL (not persistent) flag, so a shared one would not reach the child.
+// delta owns its --ndjson: root's is a local flag and does not reach a subcommand.
 var (
 	deltaRepo   string
 	deltaPR     int
@@ -55,8 +54,6 @@ func newDeltaCmd() *cobra.Command {
 }
 
 func runDelta(cmd *cobra.Command, args []string) error {
-	// Entry grammar: at most one of a positional run-id, --pr, or --branch;
-	// none at all falls back to the current branch (root's behaviour).
 	selectors := 0
 	if len(args) == 1 {
 		selectors++
@@ -107,8 +104,6 @@ func runDelta(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return interruptOr(ctx, err)
 	}
-	// ResolveRun returns the target's newest FAILING run; a non-failing /
-	// absent run is a NoFailuref (soft miss, exit 1) — delta only diffs red runs.
 	run, err := client.ResolveRun(ctx, target)
 	if err != nil {
 		return interruptOr(ctx, err)
@@ -128,20 +123,17 @@ func runDelta(cmd *cobra.Command, args []string) error {
 	} else {
 		printPretty(r)
 	}
-	// A produced report is a successful output — always exit 0; the agent
-	// branches on last_green / same_commit / note.
+	// A produced report is a successful output, so it exits 0 even when degraded.
 	return nil
 }
 
-// logArchive is the slice of gh.LogArchive the gatherer needs, as an interface
-// so tests can fake step logs (LogArchive has no exported constructor).
+// logArchive exists because gh.LogArchive has no exported constructor, so a test
+// could not make one.
 type logArchive interface {
 	StepLog(jobName string, stepNumber int) (string, bool)
 	JobLog(jobName string) (string, bool)
 }
 
-// deltaProber is the slice of gh.Client that buildDeltaEvidence needs;
-// injecting it keeps the fan-out unit-testable with a fake.
 type deltaProber interface {
 	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
 	LastGreenRun(ctx context.Context, workflowID int64, branch string) (gh.RunSummary, bool, error)
@@ -149,8 +141,8 @@ type deltaProber interface {
 	FetchLogs(ctx context.Context, runID int64) (logArchive, error)
 }
 
-// deltaGH adapts *gh.Client to deltaProber: only FetchLogs needs wrapping (its
-// concrete *gh.LogArchive return must become the logArchive interface).
+// deltaGH exists because FetchLogs returns a concrete type, which keeps *gh.Client
+// itself from satisfying deltaProber.
 type deltaGH struct {
 	*gh.Client
 }
@@ -163,11 +155,9 @@ func (d deltaGH) FetchLogs(ctx context.Context, runID int64) (logArchive, error)
 	return a, nil
 }
 
-// buildDeltaEvidence gathers everything delta.Build reasons over: the failing
-// run's jobs, the last green baseline (plus its jobs), the commit comparison,
-// and both runs' 'Set up job' logs. All IO lives here; the decision stays pure.
-// Compare and log fetches are best-effort (force-pushed shas and expired log
-// retention are legitimate), with the degrade reason recorded for the report.
+// buildDeltaEvidence does all the IO, so that delta.Build can stay pure. The
+// comparison and the logs are best-effort: a force-pushed sha and an expired log
+// are normal, and the report is still useful without them.
 func buildDeltaEvidence(ctx context.Context, p deltaProber, run model.Run, now time.Time) (delta.Evidence, error) {
 	ev := delta.Evidence{
 		Failing: delta.RunMeta{ID: run.ID, SHA: run.HeadSHA, Attempt: run.Attempt, URL: run.HTMLURL},
@@ -233,8 +223,8 @@ func buildDeltaEvidence(ctx context.Context, p deltaProber, run model.Run, now t
 		}
 	}
 
-	// Best-effort fetches swallow cancellation; surface a Ctrl-C that landed
-	// mid-gather as a silent 130 rather than a bogus report at exit 0.
+	// The best-effort fetches above swallow a cancellation. Without this check a
+	// Ctrl-C would end in a bogus report and exit 0.
 	if ctx.Err() != nil {
 		return delta.Evidence{}, ctx.Err()
 	}

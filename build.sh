@@ -1,6 +1,6 @@
 #!/bin/sh
 # build.sh — build cifail into bin/cifail with the version/commit/date stamped
-# from git. Used by install.sh and the Homebrew cask's from-source fallback.
+# from git. The release does not use it: GoReleaser builds those binaries.
 set -eu
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"

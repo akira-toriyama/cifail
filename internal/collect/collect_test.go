@@ -11,8 +11,7 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// fakeArchive keys logs by the exact job name Collect looks them up with (the
-// real archive normalizes; here the caller controls both sides).
+// fakeArchive looks a job up by its exact name, where the real archive normalizes it.
 type fakeArchive struct {
 	jobLogs  map[string]string
 	stepLogs map[string]map[int]string
@@ -28,8 +27,6 @@ func (a fakeArchive) StepLog(name string, n int) (string, bool) {
 	return "", false
 }
 
-// fakeGH is a scripted ghAPI: no network, so Collect's orchestration branches are
-// exercised directly.
 type fakeGH struct {
 	run        model.Run
 	failedJobs []gh.FailedJob
@@ -50,8 +47,6 @@ func (f fakeGH) Annotations(_ context.Context, jobID int64) []model.Annotation {
 	return f.anns[jobID]
 }
 
-// A failing job with no failing step falls back to the whole-job log, surfaced as
-// a single synthetic "(job log)" step.
 func TestCollectJobWithNoStepsUsesJobLog(t *testing.T) {
 	f := fakeGH{
 		run:        model.Run{ID: 1, Conclusion: "failure"},
@@ -70,8 +65,6 @@ func TestCollectJobWithNoStepsUsesJobLog(t *testing.T) {
 	}
 }
 
-// When the archive has no per-step file, the whole-job log is attached to the
-// LAST failed step only, so a big log isn't duplicated across a job's steps.
 func TestCollectMissingStepFileAttachesJobLogToLastStep(t *testing.T) {
 	f := fakeGH{
 		run: model.Run{ID: 1, Conclusion: "failure"},
@@ -79,7 +72,6 @@ func TestCollectMissingStepFileAttachesJobLogToLastStep(t *testing.T) {
 			{Number: 3, Name: "compile"},
 			{Number: 5, Name: "test"},
 		}}},
-		// Job log present, but NO per-step files.
 		archive: fakeArchive{jobLogs: map[string]string{"build": "prep\n##[error]exit code 1\ndone"}},
 	}
 	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
@@ -90,11 +82,9 @@ func TestCollectMissingStepFileAttachesJobLogToLastStep(t *testing.T) {
 	if len(steps) != 2 {
 		t.Fatalf("got %d steps, want 2", len(steps))
 	}
-	// Earlier step: no log, so no excerpts.
 	if len(steps[0].Excerpts) != 0 {
 		t.Errorf("step %d got excerpts %+v, want none (job log must attach to the last step only)", steps[0].Number, steps[0].Excerpts)
 	}
-	// Last step carries the fallback job log.
 	if !excerptsContain(steps[1].Excerpts, "exit code 1") {
 		t.Errorf("last step excerpts = %+v, want the fallback job log", steps[1].Excerpts)
 	}
@@ -148,8 +138,7 @@ func TestCollectNoFailingJobNote(t *testing.T) {
 	}
 }
 
-// A failed run with zero failing jobs yields run metadata plus a Note, and Jobs
-// must serialize as [] not null.
+// Jobs must be [] and not null, so that a caller can iterate over it.
 func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 	f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure", HTMLURL: "u"}}
 	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
@@ -167,8 +156,6 @@ func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 	}
 }
 
-// Annotations is best-effort and swallows its errors, so a Ctrl-C during that
-// loop must still surface as a cancellation rather than a bogus success.
 func TestCollectCancelledCtxSurfaces(t *testing.T) {
 	f := fakeGH{
 		run:        model.Run{ID: 1, Conclusion: "failure"},

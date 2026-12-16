@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// FailedJobs keeps only failing jobs and, within them, only the failing steps —
-// but a failing job with NO failing step is still returned with empty Steps so
-// the caller can fall back to the whole job log.
 func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/runs/42/jobs") {
@@ -41,13 +38,11 @@ func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
 	if s := failed[0].Steps[0]; s.Number != 5 || s.Name != "go test" {
 		t.Errorf("kept step = %+v, want the failing 'go test' step (number 5)", s)
 	}
-	// A failing job with no failing step keeps an empty Steps slice (job-log fallback).
 	if failed[1].Name != "deploy" || len(failed[1].Steps) != 0 {
 		t.Errorf("second failed job = %+v, want 'deploy' with no steps", failed[1])
 	}
 }
 
-// FailedJobs paginates: a run with more jobs than one page walks every page.
 func TestFailedJobsPaginates(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

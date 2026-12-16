@@ -124,9 +124,8 @@ func annotationPlace(a model.Annotation) string {
 	return fmt.Sprintf(" %s:%d", a.Path, a.StartLine)
 }
 
-// countRepeats folds a name that occurs more than once into "name ×n", keeping
-// first-seen order: one workflow triggered by several events of a commit is
-// several runs with one name.
+// countRepeats folds repeats into "name ×n": a workflow that several events of one
+// commit trigger is several runs with one name.
 func countRepeats(names []string) []string {
 	count := map[string]int{}
 	var order []string

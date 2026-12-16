@@ -9,8 +9,6 @@ import (
 	"github.com/akira-toriyama/cifail/internal/core"
 )
 
-// ResolveRepo returns owner/repo. A non-empty spec ("owner/repo") wins;
-// otherwise it is derived from the git "origin" remote of dir.
 func ResolveRepo(ctx context.Context, spec, dir string) (owner, repo string, err error) {
 	if spec != "" {
 		return parseRepoSpec(spec)
@@ -48,7 +46,6 @@ func parseRemoteURL(url string) (owner, repo string, ok bool) {
 	return m[1], m[2], true
 }
 
-// CurrentBranch returns the checked-out branch name in dir (git symbolic HEAD).
 func CurrentBranch(ctx context.Context, dir string) (string, error) {
 	out, err := gitOutput(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
@@ -61,7 +58,6 @@ func CurrentBranch(ctx context.Context, dir string) (string, error) {
 	return branch, nil
 }
 
-// CurrentSHA returns the full HEAD commit sha in dir.
 func CurrentSHA(ctx context.Context, dir string) (string, error) {
 	out, err := gitOutput(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
@@ -74,8 +70,6 @@ func CurrentSHA(ctx context.Context, dir string) (string, error) {
 	return sha, nil
 }
 
-// gitOutput runs `git -C dir <args...>` and returns trimmed stdout. The child is
-// bound to ctx (exec.CommandContext) so an interrupt kills it.
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	full := append([]string{"-C", dir}, args...)
 	// #nosec G204 -- fixed program (`git`) with cifail-controlled subcommands; the
