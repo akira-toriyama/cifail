@@ -274,6 +274,9 @@ func reasonName(c int) string {
 // timestamp from each. A single trailing empty line (from a final newline) is
 // dropped so it doesn't count against the budget.
 func splitLog(s string) []string {
+	// GitHub starts some log files with a byte order mark, which would keep
+	// tsPrefix from matching the first line.
+	s = strings.TrimPrefix(s, "\ufeff")
 	if s == "" {
 		return nil
 	}

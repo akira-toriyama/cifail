@@ -2,6 +2,7 @@ package extract
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -95,6 +96,16 @@ func TestExtractStep_stripsTimestamps(t *testing.T) {
 	}
 	if !contains(got, "error: it broke") {
 		t.Errorf("content lost after stripping: %v", got)
+	}
+}
+
+// Some log files in GitHub's archive start with a byte order mark (cifail run
+// 49334474926), in front of the first line's timestamp.
+func TestExtractStep_stripsLeadingBOM(t *testing.T) {
+	log := "\ufeff2026-12-15T00:00:00.1234567Z ##[group]Run go test\n2026-12-15T00:00:01.1234567Z error: boom\n"
+	got := linesOf(ExtractStep(StepInput{Number: 1, Name: "test", Log: log}, 8192, Default()))
+	if want := []string{"##[group]Run go test", "error: boom"}; !slices.Equal(got, want) {
+		t.Errorf("lines = %q, want %q", got, want)
 	}
 }
 
