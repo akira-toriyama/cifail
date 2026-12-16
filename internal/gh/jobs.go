@@ -49,6 +49,7 @@ type FailedStep struct {
 // Unlike FailedJob it keeps PASSING jobs — a same-named job passing on a sibling
 // run or a rerun attempt is the same-sha-divergence signal `flake` verdicts on.
 type JobResult struct {
+	ID         int64
 	Name       string
 	Conclusion string
 	HTMLURL    string
@@ -99,7 +100,7 @@ func (c *Client) listJobs(ctx context.Context, endpoint string) ([]JobResult, er
 	}
 	out := make([]JobResult, 0, len(jobs))
 	for _, j := range jobs {
-		out = append(out, JobResult{Name: j.Name, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL})
+		out = append(out, JobResult{ID: j.ID, Name: j.Name, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL})
 	}
 	return out, nil
 }

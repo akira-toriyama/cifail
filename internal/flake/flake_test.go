@@ -1,6 +1,7 @@
 package flake
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/akira-toriyama/cifail/internal/core"
@@ -179,6 +180,21 @@ func TestDecideRedRunZeroFailingJobs(t *testing.T) {
 	}
 	if v.Note == "" {
 		t.Errorf("expected a note pointing at html_url")
+	}
+}
+
+func TestDecideNoFailingJobNote(t *testing.T) {
+	for _, tc := range []struct {
+		jobs []JobConclusion
+		want string
+	}{
+		{nil, "without starting a job"},
+		{[]JobConclusion{job("lint", "success"), job("test", "cancelled")}, "some were cancelled"},
+		{[]JobConclusion{job("lint", "success")}, "no failing job; open html_url"},
+	} {
+		if v := Decide(Evidence{TargetJobs: tc.jobs}); !strings.Contains(v.Note, tc.want) {
+			t.Errorf("%+v: note = %q, want it to contain %q", tc.jobs, v.Note, tc.want)
+		}
 	}
 }
 
