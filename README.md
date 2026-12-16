@@ -169,6 +169,11 @@ $ cifail wait --ndjson
 Without `--interval`, `wait` polls less often the longer the runs have been
 going, so a long wait costs about 60 GitHub API requests an hour.
 
+If the account's API quota runs out anyway, `wait` does not fail: it sleeps until
+GitHub's reset and polls on. A call that has to return before the reset prints
+the runs as last seen, with a note saying when the quota resets. The other
+commands exit `3`, and the message carries the same time.
+
 The run list GitHub returns for a commit can lag behind the commit's check
 suites: a queued run can be missing from it while every listed run is green. So
 before `wait` reports a list with nothing left to wait for, it reads the

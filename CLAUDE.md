@@ -49,6 +49,11 @@ call/deadline — the conclusion says `pending`=re-run vs `timed_out`); in
 verdict to **stdout** even on a nonzero exit (no stderr envelope) via
 `core.Error.Silent`.
 
+A GitHub rate limit is not exit `3` in `wait`. `internal/gh` returns it as a
+`core.RateLimitError` with the reset time, and `wait.Run` sleeps until then. That
+is why the target is resolved through `Poller.Target` inside the loop: `--pr` and
+a short `--sha` cost a request too, and one made before the loop would fail.
+
 `wait` does not trust the run list alone to end a wait. The list filtered by
 `head_sha` can omit a queued run of the commit (measured once: chord pull
 request 245, 2026-12-07), which read as green. When every listed run has

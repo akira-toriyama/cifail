@@ -49,7 +49,8 @@ func newWaitCmd() *cobra.Command {
 			"A single call blocks at most ~9m (under the agent shell's limit); if CI is\n" +
 			"still running it prints conclusion=pending and exits 124 — re-run the same\n" +
 			"command to resume (elapsed is measured from the run's start, so it stays\n" +
-			"accurate across re-runs).",
+			"accurate across re-runs). A GitHub rate limit does not end the wait: it\n" +
+			"sleeps until the reset, and a verdict printed before then says when that is.",
 		Example: "  # push, then block until CI concludes\n" +
 			"  git push && cifail wait\n\n" +
 			"  # a pull request by number, from any directory\n" +
@@ -123,16 +124,12 @@ func runWait(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return interruptOr(ctx, err)
 	}
-	sha, err := resolveWaitSHA(ctx, client, dir)
-	if err != nil {
-		return interruptOr(ctx, err)
-	}
 	cfg := extract.Default()
 	cfg.BudgetBytes = waitBudget
 	cfg.Context = waitContext
 
-	v, err := wait.Run(ctx, waitPoller{c: client, cfg: cfg, sha: sha, runID: waitRun}, realClock{}, wait.Options{
-		SHA: sha, Timeout: waitTimeout, Interval: waitInterval,
+	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun}, realClock{}, wait.Options{
+		Timeout: waitTimeout, Interval: waitInterval,
 		MaxBlock: wait.DefaultMaxBlock, StartupGrace: wait.DefaultStartupGrace,
 	})
 	if err != nil {
@@ -200,15 +197,25 @@ func countSet(flags ...bool) int {
 }
 
 // waitPoller adapts the gh client + extract config to wait.Poller. runID picks
-// the one-run target; otherwise it polls every run of sha.
+// the one-run target; otherwise it polls every run of sha, which Target sets.
 type waitPoller struct {
 	c     *gh.Client
 	cfg   extract.Config
+	dir   string
 	sha   string
 	runID int64
 }
 
-func (p waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
+func (p *waitPoller) Target(ctx context.Context) (string, error) {
+	sha, err := resolveWaitSHA(ctx, p.c, p.dir)
+	if err != nil {
+		return "", err
+	}
+	p.sha = sha
+	return sha, nil
+}
+
+func (p *waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
 	runs, err := p.runs(ctx)
 	if err != nil {
 		return nil, err
@@ -223,7 +230,7 @@ func (p waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
 
 // Suites is nil for --run: that target is one run by id, so a run missing from
 // the commit's run list is not its concern.
-func (p waitPoller) Suites(ctx context.Context) ([]wait.Suite, error) {
+func (p *waitPoller) Suites(ctx context.Context) ([]wait.Suite, error) {
 	if p.runID != 0 {
 		return nil, nil
 	}
@@ -238,7 +245,7 @@ func (p waitPoller) Suites(ctx context.Context) ([]wait.Suite, error) {
 	return out, nil
 }
 
-func (p waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {
+func (p *waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {
 	if p.runID == 0 {
 		return p.c.RunsForSHA(ctx, p.sha)
 	}
@@ -249,7 +256,7 @@ func (p waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {
 	return []gh.RunSummary{run}, nil
 }
 
-func (p waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, error) {
+func (p *waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, error) {
 	return collect.Collect(ctx, p.c, gh.Target{RunID: runID}, p.cfg)
 }
 

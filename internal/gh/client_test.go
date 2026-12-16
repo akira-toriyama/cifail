@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akira-toriyama/cifail/internal/core"
 )
@@ -46,6 +47,39 @@ func TestStatusError(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestRateLimitReset(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers map[string]string
+		msg     string
+		want    time.Duration // after now; -1 = not a rate limit
+	}{
+		{"hourly quota", 403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000090"}, "", 90 * time.Second},
+		{"hourly quota as 429", 429, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000090"}, "", 90 * time.Second},
+		{"retry-after wins", 403, map[string]string{"Retry-After": "30", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000090"}, "", 30 * time.Second},
+		{"secondary limit named only in the message", 403, map[string]string{"X-RateLimit-Remaining": "4000"}, "You have exceeded a secondary rate limit.", time.Minute},
+		{"429 without headers", 429, nil, "", time.Minute},
+		{"no access", 403, map[string]string{"X-RateLimit-Remaining": "4000"}, "Resource not accessible", -1},
+		{"bad token", 401, map[string]string{"X-RateLimit-Remaining": "0"}, "Bad credentials", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			for k, v := range tc.headers {
+				h.Set(k, v)
+			}
+			got, limited := rateLimitReset(&http.Response{StatusCode: tc.status, Header: h}, tc.msg, now)
+			if limited != (tc.want >= 0) {
+				t.Fatalf("limited = %v", limited)
+			}
+			if limited && got.Sub(now) != tc.want {
+				t.Errorf("resets %s after now, want %s", got.Sub(now), tc.want)
 			}
 		})
 	}

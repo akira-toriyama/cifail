@@ -6,6 +6,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Code is cifail's process exit-code contract. The CLI maps a returned error to
@@ -48,6 +49,17 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Msg }
+
+// RateLimitError is a request GitHub refused because the account's REST quota is
+// used up. It is typed, unlike the other API errors, because `wait` sleeps until
+// ResetAt instead of failing. Every other command exits on the wrapped Error.
+type RateLimitError struct {
+	Err     *Error
+	ResetAt time.Time
+}
+
+func (e *RateLimitError) Error() string { return e.Err.Error() }
+func (e *RateLimitError) Unwrap() error { return e.Err }
 
 // Usagef builds a CodeUsage error (bad input — do not retry).
 func Usagef(format string, a ...any) *Error {
