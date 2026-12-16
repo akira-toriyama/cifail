@@ -92,10 +92,11 @@ The pure `extract`/`model`/`wait` packages take ctx but still do no IO.
 
 ## Conventions
 
-- **Commits**: gitmoji-driven; the leading `:code:` is the type and drives the
-  release semver (`:sparkles:`→minor, `:bug:`/`:zap:`→patch, `:boom:`/`!`→major,
-  `:memo:`/`:wrench:`→no bump). Subject and body in English. See
-  <https://github.com/akira-toriyama/.github/blob/main/CONTRIBUTING.md>.
+- **Commits**: `<:code:>[(<scope>)]<sigil> <subject>`; the sigil, not the gitmoji,
+  drives the release semver, and `glyph.toml` is the grammar. Subject and body in
+  English. See
+  <https://github.com/akira-toriyama/.github/blob/main/CONTRIBUTING.md>. What a
+  major version is for: README, "Compatibility".
 - **Go**: the go.mod floor is a supported minor (never an EOL pin); CI resolves
   the toolchain via `go-version-file: go.mod`. Run `sh scripts/check.sh` before a
   PR — it mirrors CI (build, vet, `go test -race`, golangci-lint, govulncheck).

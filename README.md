@@ -80,6 +80,12 @@ codes, and the error object on stderr. `cifail wait --help`,
 `cifail flake --help` and `cifail delta --help` state each command's own flags
 and exit codes.
 
+**Compatibility.** These change only with a new major version: the commands, the
+flags, the exit codes, the JSON fields with their meaning, and the layout of
+`cifail wait`'s text. A minor version can add a field or a flag. Which log lines
+an excerpt keeps, and the wording of a note or an error message, can change in any
+version.
+
 Authentication reuses the `gh` CLI token (`gh auth token`); cifail needs no
 setup of its own. Ctrl-C cancels the in-flight work (the `git`/`gh` child and
 any HTTP request) and exits `130`; a second Ctrl-C hard-kills.
