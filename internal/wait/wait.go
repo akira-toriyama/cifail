@@ -1,10 +1,6 @@
-// Package wait blocks until a commit's GitHub Actions workflow runs (or one run
-// named by id) finish, then assembles a worst-of Verdict — embedding failed-step excerpts (via the existing
-// extract pipeline) when red. It owns no IO: a Poller (gh-backed) and a Clock are
-// injected, so the poll / timeout / resume / aggregation logic is unit-tested with
-// fakes. A ctx threads through the poll loop and the injected Clock so an interrupt
-// (Ctrl-C) cancels the minutes-long block promptly. Exit codes: 0 green|no_runs,
-// 1 red, 124 pending|timed_out (130 interrupt is mapped by the caller).
+// Package wait polls a commit's workflow runs, or one run, until they finish. It does
+// no IO: the Poller and the Clock are injected, so timeouts and resumes are tested
+// without a network and without waiting.
 package wait
 
 import (
@@ -18,14 +14,13 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// Defaults the cli passes; tests pass their own.
 const (
 	DefaultTimeout      = 30 * time.Minute
 	DefaultMaxBlock     = 540 * time.Second // < the agent shell's 600s kill: return pending first
 	DefaultStartupGrace = 60 * time.Second  // no-runs-yet window before concluding no_runs
 )
 
-// RunState is a workflow run's poll snapshot (wait-local, so wait needs no gh dep).
+// RunState is wait's own type, so that wait does not import gh.
 type RunState struct {
 	ID           int64
 	CheckSuiteID int64 // the check suite the run reports into
@@ -40,8 +35,7 @@ type RunState struct {
 	Unlisted bool
 }
 
-// Suite is one GitHub Actions check suite of the commit. Every workflow run
-// reports into exactly one.
+// Suite is a GitHub Actions check suite. Every workflow run reports into exactly one.
 type Suite struct {
 	ID         int64
 	Status     string
@@ -50,7 +44,6 @@ type Suite struct {
 	HTMLURL    string
 }
 
-// Poller is the IO wait depends on, satisfied by a gh-backed adapter in cli.
 type Poller interface {
 	// Target returns the commit the verdict reports. Run asks until it gets an
 	// answer, then never again.
@@ -64,15 +57,13 @@ type Poller interface {
 	Excerpts(ctx context.Context, runID int64) (*model.Result, error) // failing-run jobs + budget
 }
 
-// Clock is injected so tests neither sleep nor read the wall clock. Sleep takes a
-// ctx and returns its error if cancelled mid-sleep, so a Ctrl-C interrupts the
-// wait between polls instead of blocking for the full interval.
+// Clock's Sleep returns the error of ctx when it is cancelled, so a Ctrl-C does not
+// sit out the interval.
 type Clock interface {
 	Now() time.Time
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
-// Options configures one wait invocation.
 type Options struct {
 	Timeout      time.Duration // overall deadline, from the earliest run's start
 	Interval     time.Duration // pause between polls; zero picks it by pollInterval
@@ -80,12 +71,8 @@ type Options struct {
 	StartupGrace time.Duration
 }
 
-// Run polls the Poller's runs until terminal, the deadline, or the per-call ceiling,
-// and returns the assembled Verdict. A rate limit is waited out; every other
-// Poller (API/IO) error propagates unchanged.
-// On a Ctrl-C it returns a cancellation error — ctx.Err() from the loop guard or
-// the sleep, or the poller's own context-canceled error if the interrupt lands
-// mid-poll — which the caller maps to the interrupt exit via ctx.Err().
+// Run waits out a rate limit and returns every other Poller error as it is. After a
+// Ctrl-C the error may be ctx's own or the Poller's, so the caller has to look at ctx.
 func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, error) {
 	callStart := clk.Now()
 	var st state
@@ -259,8 +246,6 @@ func earliestStart(runs []RunState) time.Time {
 	return min
 }
 
-// earliestIncompleteStart is earliestStart restricted to runs that have not yet
-// completed — the ones the deadline is actually waiting on.
 func earliestIncompleteStart(runs []RunState) time.Time {
 	var min time.Time
 	for _, r := range runs {
@@ -333,7 +318,6 @@ func pendingVerdict(sha, conclusion string, runs []RunState, elapsed int) model.
 		ElapsedS: elapsed, Runs: summaries(runs), Note: unlistedNote(runs)}
 }
 
-// runFailed reports conclusions that make the overall verdict red.
 func runFailed(conclusion string) bool {
 	switch conclusion {
 	case "failure", "startup_failure", "timed_out", "action_required", "stale":
@@ -401,9 +385,8 @@ func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState,
 	return v, nil
 }
 
-// ExitCode maps a verdict's conclusion to cifail's process exit code. wait extends
-// the extract contract with 124 (not concluded); the JSON conclusion disambiguates
-// pending (re-run to resume) from timed_out (give up).
+// ExitCode uses 124 for both pending and timed_out. The JSON conclusion tells them
+// apart.
 func ExitCode(v model.Verdict) core.Code {
 	switch v.Conclusion {
 	case "success", "no_runs":

@@ -1,10 +1,7 @@
 package model
 
-// FlakeVerdict is the JSON `cifail flake` prints: a 1-shot, evidence-tiered
-// judgement of whether a red run is likely flaky (rerun it) or lacks the
-// evidence to say so (debug it). Verdict is the load-bearing field an agent
-// branches on; Confidence is "high" only when same-sha divergence proves the
-// flake. Both verdicts exit 0 — a produced judgement is a successful output.
+// FlakeVerdict is the JSON `cifail flake` prints. A caller branches on Verdict.
+// Confidence is "high" only when the same sha both passed and failed.
 type FlakeVerdict struct {
 	Verdict     string          `json:"verdict"`    // likely_flaky | insufficient_evidence
 	Confidence  string          `json:"confidence"` // high | low
@@ -12,14 +9,13 @@ type FlakeVerdict struct {
 	FailingJobs []string        `json:"failing_jobs"` // always present ([] not null)
 	Evidence    []FlakeEvidence `json:"evidence,omitempty"`
 	BaseRate    *FlakeBaseRate  `json:"base_rate,omitempty"`
-	// RunsExamined is target + prior attempts + siblings + branch window, so the
-	// agent can calibrate how much evidence actually backed the verdict.
+	// RunsExamined counts the target, its prior attempts, the siblings and the
+	// branch window, so a caller can weigh the verdict.
 	RunsExamined int         `json:"runs_examined"`
 	Window       FlakeWindow `json:"window"`
 	Note         string      `json:"note,omitempty"`
 }
 
-// FlakeRun identifies the red run under judgement.
 type FlakeRun struct {
 	ID         int64  `json:"id"`
 	HeadSHA    string `json:"head_sha"`
@@ -29,10 +25,8 @@ type FlakeRun struct {
 	HTMLURL    string `json:"html_url"`
 }
 
-// FlakeEvidence is one proof of same-sha divergence: a failing job that passed
-// on another attempt of this run, or on a sibling run of the same head sha. Its
-// presence (any at all) is the sole gate that escalates the verdict to
-// likely_flaky — branch base rate never does.
+// FlakeEvidence is one failing job that passed on the same sha. Only this makes a
+// verdict likely_flaky.
 type FlakeEvidence struct {
 	Tier         string `json:"tier"` // same_run_pass_attempt | same_sha_sibling_pass
 	JobName      string `json:"job_name"`
@@ -43,10 +37,8 @@ type FlakeEvidence struct {
 	HTMLURL      string `json:"html_url,omitempty"`
 }
 
-// FlakeBaseRate is the weak branch-history tier: how often this branch's recent
-// runs failed. It is informational only — it never escalates the verdict or
-// confidence on its own, so a red run on a flaky branch still needs same-sha
-// divergence to be called likely_flaky.
+// FlakeBaseRate is context only: a branch that fails often does not prove that this
+// failure is a flake.
 type FlakeBaseRate struct {
 	Branch   string  `json:"branch"`
 	Runs     int     `json:"runs"`
@@ -56,8 +48,7 @@ type FlakeBaseRate struct {
 	Capped   bool    `json:"capped,omitempty"`
 }
 
-// FlakeWindow reports the survey breadth behind the verdict so an agent can see
-// how much was actually examined (and whether the branch window was truncated).
+// FlakeWindow says how much history was examined, and whether it was cut.
 type FlakeWindow struct {
 	AttemptsExamined   int  `json:"attempts_examined"`
 	SiblingsExamined   int  `json:"siblings_examined"`

@@ -1,6 +1,5 @@
-// Package collect orchestrates a cifail run: it drives the gh client to resolve
-// the failing run, its failed jobs/steps, logs, and annotations, then runs the
-// extract budget algorithm and assembles the model.Result an agent consumes.
+// Package collect assembles the model.Result of a failing run from what gh fetches
+// and extract keeps.
 package collect
 
 import (
@@ -13,9 +12,7 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// ghAPI is the slice of *gh.Client the orchestration drives. Injecting it as an
-// interface (mirroring wait.Poller / flakeProber / deltaProber) lets Collect's
-// branchy step-log fallbacks be unit-tested with a fake — no network.
+// ghAPI lets the step-log fallbacks be tested without a network.
 type ghAPI interface {
 	ResolveRun(ctx context.Context, t gh.Target) (model.Run, error)
 	FailedJobs(ctx context.Context, runID int64) ([]gh.FailedJob, error)
@@ -24,14 +21,13 @@ type ghAPI interface {
 	Annotations(ctx context.Context, jobID int64) []model.Annotation
 }
 
-// logArchive is the slice of *gh.LogArchive the orchestration reads.
 type logArchive interface {
 	JobLog(jobName string) (string, bool)
 	StepLog(jobName string, stepNumber int) (string, bool)
 }
 
-// ghAdapter adapts *gh.Client to ghAPI: only FetchLogs needs wrapping, since its
-// concrete *gh.LogArchive return must be boxed into the logArchive interface.
+// ghAdapter exists because FetchLogs returns a concrete type, which keeps *gh.Client
+// itself from satisfying ghAPI.
 type ghAdapter struct{ *gh.Client }
 
 func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, error) {
@@ -42,11 +38,8 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 	return a, nil
 }
 
-// Collect resolves the target's failing run and returns the assembled result.
-// A soft miss (no failing run) surfaces as a core.CodeNoFailure error from the
-// gh client; a failed run with no failing job returns a result carrying only run
-// metadata and a Note saying why (see noFailingJobNote). Each gh
-// call is bound to ctx, so an interrupt aborts an in-flight extraction.
+// Collect returns a core.CodeNoFailure error when the target has no failing run. A
+// failed run without a failing job is a result: its Note says why.
 func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg)
 }
@@ -77,8 +70,8 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 		return nil, err
 	}
 
-	// Flatten every failed step across jobs into one ordered list so the extract
-	// budget is global with tail-bias (the last failing step gets first claim).
+	// One flat list, so that all steps share one budget and the last failing step
+	// gets the first claim on it.
 	type ref struct{ job int }
 	var inputs []extract.StepInput
 	var refs []ref
@@ -88,7 +81,7 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 		jobs[ji] = model.Job{ID: fj.ID, Name: fj.Name, Conclusion: fj.Conclusion, HTMLURL: fj.HTMLURL}
 
 		if len(fj.Steps) == 0 {
-			// Job failed outside a step (cancelled, infra). Use the whole job log.
+			// The failure is outside a step (cancelled, infrastructure).
 			log, _ := archive.JobLog(fj.Name)
 			inputs = append(inputs, extract.StepInput{Number: 0, Name: "(job log)", Log: log})
 			refs = append(refs, ref{ji})
@@ -98,9 +91,9 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 		for si, s := range fj.Steps {
 			log, ok := archive.StepLog(fj.Name, s.Number)
 			if !ok {
-				// No per-step file in the archive: fall back to the whole job
-				// log, but attach it only to the LAST failed step so a large log
-				// isn't duplicated across a job's failed steps.
+				// No file for this step in the archive. The whole job log goes to
+				// the last failed step only, or a large log would be repeated for
+				// every step.
 				if si == len(fj.Steps)-1 {
 					log, _ = archive.JobLog(fj.Name)
 				}
@@ -122,9 +115,8 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 		})
 	}
 
-	// Merge annotations (cheap, sparse). Attach each job's annotations to its
-	// first failed step so the caller sees the matcher's finding alongside the
-	// excerpts.
+	// An annotation names its job and not its step, so it goes to the first failed
+	// step.
 	for ji, fj := range failedJobs {
 		anns := c.Annotations(ctx, fj.ID)
 		if len(anns) > 0 && len(jobs[ji].FailedSteps) > 0 {
@@ -132,9 +124,8 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 		}
 	}
 
-	// Annotations is best-effort and swallows its errors, so a Ctrl-C during that
-	// loop would otherwise slip through as a "successful" result and exit 0. Surface
-	// the cancellation here so an interrupt still maps to the silent 130 exit.
+	// Annotations swallows its errors, so without this check a Ctrl-C during the
+	// loop would end in a result and exit 0.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

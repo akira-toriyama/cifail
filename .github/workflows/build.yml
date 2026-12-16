@@ -34,10 +34,8 @@ jobs:
     with:
       go-version-file: go.mod
 
-  # Repo-specific checks that don't belong in the shared core. The fuzz target is
-  # OS-independent (Linux leg only); the smoke runs on every leg so the shipped
-  # binary (macOS brew cask) is exercised on darwin too — matching the pre-migration
-  # matrix, which the core test job (build + unit tests) doesn't cover.
+  # The shared core runs only the tests. The smoke runs on every OS, because the
+  # released binary is used on macOS too.
   extras:
     strategy:
       fail-fast: false
@@ -56,9 +54,8 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
-      # Short exploratory fuzz of the extract budget invariants (no-panic,
-      # used<=budget, well-formed excerpts). Linux leg only — OS-independent; the
-      # seed corpus runs under -race in the shared core.
+      # The shared core runs only the seed corpus. The result does not depend on the
+      # OS, so one leg is enough.
       - name: fuzz smoke (extract)
         if: runner.os == 'Linux'
         run: go test -run='^$' -fuzz='^FuzzExtract$' -fuzztime=15s ./internal/extract

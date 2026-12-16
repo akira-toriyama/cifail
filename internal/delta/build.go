@@ -7,14 +7,11 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// Build turns gathered Evidence into the delta report. It is a total function:
-// every degrade (no green baseline, expired logs, failed comparison) still
-// yields a report — the agent branches on the JSON fields, and Note explains
-// what is missing. All IO happened before this call.
+// Build always returns a report. What is missing (a green run, logs, a comparison) is
+// in Note and never an error.
 func Build(ev Evidence, cfg Config) model.DeltaReport {
-	// A negative budget would break the used<=limit invariant this function
-	// documents; clamp so Build guarantees it for ANY input (the CLI also
-	// rejects <=0, but the pure function must not depend on its caller).
+	// The CLI rejects a budget of 0 or less, but used<=limit has to hold for any
+	// caller.
 	limit := cfg.BudgetBytes
 	if limit < 0 {
 		limit = 0
@@ -45,9 +42,8 @@ func Build(ev Evidence, cfg Config) model.DeltaReport {
 	r.LastGreen = &g
 	r.SameCommit = ev.Green.SHA == ev.Failing.SHA
 
-	// Zero-commit pivot: same sha means git has no answer — omit commit_range
-	// entirely and point the note at the environment. This is the case agents
-	// misdiagnose most.
+	// On the same sha git has no answer, so the note points at the environment.
+	// Agents misdiagnose this case the most.
 	if r.SameCommit {
 		notes = append([]string{"failing and last-green runs share the same commit; the change is in the environment (actions, runner, external deps), not the code"}, notes...)
 	} else if ev.Compare != nil {
@@ -62,9 +58,8 @@ func Build(ev Evidence, cfg Config) model.DeltaReport {
 	return r
 }
 
-// buildEnvironment compares the two runs' resolved action SHAs and runner
-// image. It needs BOTH sides — comparing against nothing would fabricate
-// drift — so either side missing yields nil (the Evidence's EnvNote explains).
+// buildEnvironment needs both sides: a comparison against nothing would make up
+// drift.
 func buildEnvironment(failing, green []SetupLog) *model.DeltaEnvironment {
 	if len(failing) == 0 || len(green) == 0 {
 		return nil
@@ -94,8 +89,8 @@ func buildEnvironment(failing, green []SetupLog) *model.DeltaEnvironment {
 	return env
 }
 
-// mergeSetups folds per-job setups into one ref→sha view (first sighting wins;
-// within one run the same ref resolves identically) plus the first runner id.
+// mergeSetups keeps the first sighting of a ref: within one run the same ref
+// resolves to the same sha.
 func mergeSetups(logs []SetupLog) (actions map[string]string, order []string, runner string) {
 	actions = map[string]string{}
 	for _, l := range logs {
@@ -113,9 +108,8 @@ func mergeSetups(logs []SetupLog) (actions map[string]string, order []string, ru
 	return actions, order, runner
 }
 
-// newlyFailing lists jobs failing now whose same-named job PASSED in the green
-// run (skipped/cancelled greens don't count — no pass to regress from).
-// Deduped, in failing-run order, always non-nil.
+// newlyFailing counts only a pass in the green run. A job that was skipped or
+// cancelled there has no pass to regress from.
 func newlyFailing(failing, green []JobOutcome) []string {
 	passed := map[string]bool{}
 	for _, j := range green {
@@ -134,8 +128,6 @@ func newlyFailing(failing, green []JobOutcome) []string {
 	return out
 }
 
-// budget charges serialized item sizes against a hard limit; a dropped item is
-// counted, never silently lost.
 type budget struct {
 	limit, used, omitted int
 }
@@ -153,11 +145,10 @@ func (b *budget) fits(item any) bool {
 	return true
 }
 
-// applyBudget enforces the byte budget over the report's variable-length lists
-// only (the fixed envelope always fits), keeping the highest-signal content
-// first: drifted actions → runner → workflow changes → lockfiles → newly
-// failing jobs → top dirs → non-drifted actions. Truncation is structural —
-// shorter lists plus OmittedItems — never inline marker strings.
+// applyBudget keeps the strongest signals first: drifted actions, runner, workflow
+// changes, lockfiles, newly failing jobs, top directories, then the actions that did
+// not drift. It drops whole items and counts them, so the JSON stays free of
+// truncation markers.
 func applyBudget(r *model.DeltaReport, limit int) {
 	b := &budget{limit: limit}
 

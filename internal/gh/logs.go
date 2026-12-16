@@ -26,14 +26,11 @@ var (
 	nonAlnum  = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
-// LogArchive is a parsed run log archive, indexed by normalized job name.
 type LogArchive struct {
 	jobLogs  map[string]string         // normJob -> whole job log
 	stepLogs map[string]map[int]string // normJob -> stepNumber -> step log
 }
 
-// FetchLogs downloads and parses the run's log archive (one GET, following the
-// signed-URL redirect).
 func (c *Client) FetchLogs(ctx context.Context, runID int64) (*LogArchive, error) {
 	b, err := c.getRaw(ctx, c.repoPath(fmt.Sprintf("/actions/runs/%d/logs", runID)))
 	if err != nil {
@@ -83,7 +80,6 @@ func parseLogZip(b []byte) (*LogArchive, error) {
 	return a, nil
 }
 
-// StepLog returns the per-step log for a job's step, if the archive has one.
 func (a *LogArchive) StepLog(jobName string, stepNumber int) (string, bool) {
 	steps, ok := a.stepLogs[normalize(jobName)]
 	if !ok {
@@ -93,7 +89,6 @@ func (a *LogArchive) StepLog(jobName string, stepNumber int) (string, bool) {
 	return s, ok
 }
 
-// JobLog returns the whole-job log for a job, if present.
 func (a *LogArchive) JobLog(jobName string) (string, bool) {
 	s, ok := a.jobLogs[normalize(jobName)]
 	return s, ok
@@ -112,8 +107,8 @@ func readZipFile(f *zip.File) (string, error) {
 	return string(b), nil
 }
 
-// normalize reduces a job/step name to a match key: lowercase, alphanumerics
-// only. This survives the path sanitization GitHub applies to names.
+// normalize survives the changes GitHub makes to a name in a path. Two names that
+// differ only in punctuation get the same key.
 func normalize(s string) string {
 	return nonAlnum.ReplaceAllString(strings.ToLower(s), "")
 }

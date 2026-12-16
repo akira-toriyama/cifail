@@ -6,12 +6,9 @@ import (
 	"net/url"
 )
 
-// LastGreenRun returns the newest successful run of the given workflow on the
-// branch — the baseline `delta` diffs a failing run against. The bool reports
-// whether one exists: a branch with no green history is a legitimate degrade
-// (delta still produces a report), not an error. The workflow-scoped endpoint
-// filters server-side, so one call suffices and no client window can miss an
-// older green.
+// LastGreenRun returns false when the branch has no green run, which is not an error:
+// delta still produces a report. The server filters by workflow, branch and status, so
+// no page limit can hide an older green run.
 func (c *Client) LastGreenRun(ctx context.Context, workflowID int64, branch string) (RunSummary, bool, error) {
 	v := url.Values{"branch": {branch}, "status": {"success"}, "per_page": {"1"}}
 	var list apiRunList

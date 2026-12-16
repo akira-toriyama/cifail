@@ -9,28 +9,18 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// lockfileNames are dependency lockfiles worth calling out by name. v1 detects
-// WHICH moved and by how many lines; version-level parsing is deliberately out.
 var lockfileNames = map[string]bool{
 	"go.sum": true, "go.mod": true,
 	"package-lock.json": true, "pnpm-lock.yaml": true, "yarn.lock": true,
 	"uv.lock": true, "Cargo.lock": true, "Gemfile.lock": true, "composer.lock": true,
 }
 
-// usesRe extracts the action ref from a live `uses:` step declaration on a diff
-// line. It anchors structurally: after the +/- diff marker only whitespace and
-// an optional YAML list dash (`- `) may precede the `uses:` key, so a
-// commented-out `# uses:` line — or a `uses:` mentioned inside another field's
-// value or comment — is rejected instead of fabricating a version bump. The
-// optional quotes let `uses: "actions/checkout@v4"` match too; the ref stays in
-// capture group 1. Known v1 limits (a line-only regex can't see YAML structure):
-// a `run: |` block-scalar line whose text starts with `uses:` still matches, and
-// the same action bumped twice in one patch reports only its first old→new pair
-// (see usesChanged's name-keyed maps).
+// usesRe matches a `uses:` key only right after the diff marker and an optional list
+// dash, so that a commented-out `# uses:` or a mention inside another value does not
+// read as a version bump. One line shows no YAML structure, so a line of a `run: |`
+// block that starts with `uses:` still matches.
 var usesRe = regexp.MustCompile(`^[+-]\s*(?:-\s+)?uses:\s*['"]?([^\s#'"]+)['"]?`)
 
-// buildCommitRange classifies the compared files into agent-actionable
-// buckets. All arrays come back non-nil so they render as [].
 func buildCommitRange(cmp *Comparison) *model.DeltaCommitRange {
 	cr := &model.DeltaCommitRange{
 		AheadBy: cmp.AheadBy, BehindBy: cmp.BehindBy,
@@ -70,8 +60,6 @@ func buildCommitRange(cmp *Comparison) *model.DeltaCommitRange {
 	return cr
 }
 
-// topDir reduces a path to its depth-2 directory ("internal/gh"); files at the
-// repo root fall under ".".
 func topDir(path string) string {
 	parts := strings.Split(path, "/")
 	switch len(parts) {
@@ -84,10 +72,9 @@ func topDir(path string) string {
 	}
 }
 
-// usesChanged pairs removed/added `uses:` refs in a workflow patch by action
-// name and reports the ones that moved as "name old→new". Unpaired lines
-// (added-only, removed-only) are not reported — they are visible in the file
-// change itself and pairing them would guess.
+// usesChanged reports only a ref that has both a removed and an added line. To pair
+// anything else would be a guess. An action bumped twice in one patch is reported
+// once.
 func usesChanged(patch string) []string {
 	removed, added := map[string]string{}, map[string]string{}
 	var order []string
@@ -117,8 +104,7 @@ func usesChanged(patch string) []string {
 	return out
 }
 
-// splitUses splits "owner/repo@ref" into name and ref (ref may be empty for a
-// local composite action path).
+// splitUses returns an empty ref for a local composite action, which has none.
 func splitUses(u string) (name, ref string) {
 	if i := strings.LastIndex(u, "@"); i >= 0 {
 		return u[:i], u[i+1:]

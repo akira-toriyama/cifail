@@ -1,40 +1,34 @@
 package model
 
-// DeltaReport is the JSON `cifail delta` prints: the input delta between a
-// failing run and the last green run of the same workflow+branch. LastGreen is
-// the load-bearing field an agent branches on first, so it renders an explicit
-// null when no green baseline exists; optional context blocks (CommitRange,
-// Environment) are omitted instead. Any produced report exits 0 — degraded
-// reports carry a Note saying what is missing and why.
+// DeltaReport is the JSON `cifail delta` prints. LastGreen is the field a caller
+// branches on first, so without a green run it is an explicit null, where the
+// optional blocks are left out. Note says what is missing and why.
 type DeltaReport struct {
 	Failing    DeltaRun  `json:"failing"`
 	LastGreen  *DeltaRun `json:"last_green"` // explicit null when absent
 	SameCommit bool      `json:"same_commit"`
-	// CommitRange is omitted when the runs share a commit (git has no answer —
-	// see SameCommit) or when no comparison could be made (Note explains).
+	// CommitRange is absent when the runs share a commit, and when they could not
+	// be compared.
 	CommitRange *DeltaCommitRange `json:"commit_range,omitempty"`
-	// Environment is omitted when either run's logs are unavailable (expired
-	// retention — Note explains); it carries the drift git diffs cannot see.
+	// Environment is absent when the logs of either run have expired. It carries
+	// the drift that git cannot show.
 	Environment *DeltaEnvironment `json:"environment,omitempty"`
 	Jobs        DeltaJobs         `json:"jobs"`
 	Budget      DeltaBudget       `json:"budget"`
 	Note        string            `json:"note,omitempty"`
 }
 
-// DeltaRun identifies one side of the comparison.
 type DeltaRun struct {
 	Run     int64  `json:"run"`
 	SHA     string `json:"sha"`
 	Attempt int    `json:"attempt,omitempty"`
-	// AgeDays is how many days before "now" the green run started — how stale
-	// the baseline is. Only set on last_green.
+	// AgeDays says how stale the baseline is. Only last_green has it.
 	AgeDays int    `json:"age_days,omitempty"`
 	URL     string `json:"url,omitempty"`
 }
 
-// DeltaCommitRange summarises green...failing: commit counts and the changed
-// files classified into agent-actionable buckets. The arrays are always
-// present ([] not null) — an empty bucket is a finding.
+// DeltaCommitRange always has its arrays ([] and not null): an empty one is a
+// finding.
 type DeltaCommitRange struct {
 	AheadBy  int `json:"ahead_by"`
 	BehindBy int `json:"behind_by"` // >0: rebase/force-push hid history
@@ -47,8 +41,8 @@ type DeltaCommitRange struct {
 	WorkflowChanges []DeltaWorkflowChange `json:"workflow_changes"`
 }
 
-// DeltaLockfile is a changed dependency lockfile — v1 detects WHICH moved and
-// by how many lines; it does not parse version-level changes.
+// DeltaLockfile says which lockfile moved and by how many lines. It does not say
+// which versions changed: cifail does not parse lockfiles.
 type DeltaLockfile struct {
 	Path      string `json:"path"`
 	Additions int    `json:"additions"`
@@ -79,7 +73,6 @@ type DeltaActionDrift struct {
 	Drifted    bool   `json:"drifted"`
 }
 
-// DeltaRunnerDrift compares the runner image ("image/version") across the runs.
 type DeltaRunnerDrift struct {
 	Green   string `json:"green"`
 	Failing string `json:"failing"`
@@ -92,8 +85,7 @@ type DeltaJobs struct {
 	NewlyFailing []string `json:"newly_failing"`
 }
 
-// DeltaBudget reports how the byte budget was spent over the report's
-// variable-length lists, so the caller knows whether the survey is complete.
+// DeltaBudget tells the caller whether the lists are complete.
 type DeltaBudget struct {
 	LimitBytes   int `json:"limit_bytes"`
 	UsedBytes    int `json:"used_bytes"`

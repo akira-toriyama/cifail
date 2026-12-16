@@ -52,7 +52,6 @@ func TestFlakeVerdictInsufficientOmitsEvidenceAndBaseRate(t *testing.T) {
 	if strings.Contains(s, `"base_rate"`) {
 		t.Errorf("nil base_rate must be omitted: %s", s)
 	}
-	// Calibration fields must always render, even on the negative path.
 	for _, want := range []string{`"failing_jobs":["e2e"]`, `"runs_examined":1`, `"window"`, `"attempts_examined":0`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in %s", want, s)
@@ -60,8 +59,6 @@ func TestFlakeVerdictInsufficientOmitsEvidenceAndBaseRate(t *testing.T) {
 	}
 }
 
-// A red run with zero failing jobs (a workflow-file syntax error) must render
-// failing_jobs as [] not null, so agents can index it unconditionally.
 func TestFlakeVerdictEmptyFailingJobsRendersArray(t *testing.T) {
 	v := FlakeVerdict{
 		Verdict: "insufficient_evidence", Confidence: "low",

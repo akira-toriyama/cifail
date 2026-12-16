@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// last_green is the load-bearing field an agent branches on, so its absence
-// must render as an explicit null — while optional context blocks
-// (commit_range, environment) are omitted entirely, per the house omitempty
-// discipline.
 func TestDeltaReportNullsAndOmissions(t *testing.T) {
 	r := DeltaReport{
 		Failing: DeltaRun{Run: 1, SHA: "abc"},
@@ -32,8 +28,6 @@ func TestDeltaReportNullsAndOmissions(t *testing.T) {
 	}
 }
 
-// The commit-range arrays are always semantically present (an empty survey is
-// [] — a finding, not missing data), so they must never render as null.
 func TestDeltaCommitRangeArraysRenderEmpty(t *testing.T) {
 	cr := DeltaCommitRange{
 		TopDirs:         []string{},

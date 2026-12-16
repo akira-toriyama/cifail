@@ -39,9 +39,6 @@ func TestDecide(t *testing.T) {
 			wantVerdict: VerdictLikelyFlaky, wantConf: "high", wantEvidTier: tierSameSHASibling,
 		},
 		{
-			// Two workflows can share a display name (e.g. both "CI"); the gate
-			// keys on workflow_id, so a same-named-but-different-id sibling is a
-			// different workflow and NOT same-sha divergence.
 			name: "sibling with different workflow_id (even if same name) does not count",
 			ev: Evidence{
 				WorkflowID: 1, Workflow: "CI", Event: "push",
@@ -134,8 +131,6 @@ func TestDecideBranchBaseRateAttached(t *testing.T) {
 	}
 }
 
-// base_rate must attach on the likely_flaky path too (free context; it never
-// escalates the verdict, only informs).
 func TestDecideBaseRateOnLikelyFlakyPath(t *testing.T) {
 	v := Decide(Evidence{
 		Workflow: "CI", Event: "push", RunAttempt: 2,

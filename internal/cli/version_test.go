@@ -17,10 +17,8 @@ func captureOut(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-// TestVersionNDJSON guards a regression: `--ndjson` used to be registered only
-// on root's LOCAL flagset, so the `version` subcommand never inherited it and
-// `cifail version --ndjson` errored at runtime with "unknown flag". The
-// subcommand must own its own --ndjson and emit the commit/date-bearing JSON.
+// `cifail version --ndjson` once failed with "unknown flag", because only root had the
+// flag.
 func TestVersionNDJSON(t *testing.T) {
 	var got string
 	err := func() error {
@@ -49,8 +47,6 @@ func TestVersionNDJSON(t *testing.T) {
 	}
 }
 
-// TestVersionHuman keeps the default (no --ndjson) as the human-readable line so
-// the JSON branch stays opt-in.
 func TestVersionHuman(t *testing.T) {
 	got := captureOut(t, func() {
 		root := newRootCmd()

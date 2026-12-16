@@ -22,7 +22,6 @@ func resetDeltaFlags() {
 	deltaRepo, deltaPR, deltaBranch, deltaBudget, deltaNDJSON = "", 0, "", 4096, false
 }
 
-// Usage errors must be caught before ANY IO, with exit code 2.
 func TestRunDeltaUsageErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -49,7 +48,6 @@ func TestRunDeltaUsageErrors(t *testing.T) {
 	}
 }
 
-// fakeDeltaArchive returns 'Set up job' text keyed by exact job name.
 type fakeDeltaArchive map[string]string
 
 func (a fakeDeltaArchive) StepLog(job string, n int) (string, bool) {
@@ -96,8 +94,6 @@ var deltaTestRun = model.Run{
 	Conclusion: "failure", Attempt: 1, HTMLURL: "f",
 }
 
-// The full gather: green found on a different sha -> compare runs, both
-// archives mined, jobs collected for both sides.
 func TestBuildDeltaEvidence(t *testing.T) {
 	setup := "2026-07-01T00:00:00Z Download action repository 'actions/checkout@v4' (SHA:aaa)"
 	p := &fakeDeltaProber{
@@ -131,7 +127,6 @@ func TestBuildDeltaEvidence(t *testing.T) {
 	}
 }
 
-// Same sha: the comparison must be SKIPPED (no wasted call, no fake range).
 func TestBuildDeltaEvidenceSameCommitSkipsCompare(t *testing.T) {
 	p := &fakeDeltaProber{
 		allJobs: map[int64][]gh.JobResult{123: {}, 120: {}},
@@ -148,8 +143,7 @@ func TestBuildDeltaEvidenceSameCommitSkipsCompare(t *testing.T) {
 	}
 }
 
-// Expired/missing archives are a degrade with a note, never an error: old
-// green runs legitimately outlive their logs.
+// An old green run normally outlives its logs.
 func TestBuildDeltaEvidenceExpiredLogs(t *testing.T) {
 	p := &fakeDeltaProber{
 		allJobs: map[int64][]gh.JobResult{123: {}, 120: {}},
@@ -169,9 +163,8 @@ func TestBuildDeltaEvidenceExpiredLogs(t *testing.T) {
 	}
 }
 
-// Both archives fetch cleanly, but neither contains a discoverable 'Set up
-// job' log for the job names involved: the degrade must still carry a note,
-// never a silently-omitted environment block.
+// Both archives are there and neither has a 'Set up job' log: the report must say so
+// and not just leave the environment out.
 func TestBuildDeltaEvidenceEmptySetupNote(t *testing.T) {
 	p := &fakeDeltaProber{
 		allJobs: map[int64][]gh.JobResult{
@@ -197,8 +190,7 @@ func TestBuildDeltaEvidenceEmptySetupNote(t *testing.T) {
 	}
 }
 
-// A compare failure (force-push made the green sha unreachable) degrades with
-// a note instead of failing a report that is still mostly producible.
+// A force-push makes the green sha unreachable.
 func TestBuildDeltaEvidenceCompareDegrades(t *testing.T) {
 	p := &fakeDeltaProber{
 		allJobs: map[int64][]gh.JobResult{123: {}, 120: {}},

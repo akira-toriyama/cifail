@@ -9,8 +9,7 @@ import (
 	"testing"
 )
 
-// AllJobs must keep PASSING jobs — that a same-named matrix job passed elsewhere
-// on the same sha is the flake signal FailedJobs throws away.
+// A passing job of the same name is the signal `flake` looks for.
 func TestAllJobsKeepsPassingJobs(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/runs/42/jobs") {
@@ -63,8 +62,6 @@ func TestAttemptJobs(t *testing.T) {
 	}
 }
 
-// A never-rerun run or an out-of-range attempt legitimately 404s; AttemptJobs is
-// best-effort (Annotations-style) so a 404 must yield nil, not fail the command.
 func TestAttemptJobsBestEffortOn404(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
@@ -77,8 +74,6 @@ func TestAttemptJobsBestEffortOn404(t *testing.T) {
 	}
 }
 
-// BranchRuns reports capped=true when the branch has more runs than were fetched,
-// so a truncated base-rate survey isn't mistaken for a full one.
 func TestBranchRunsCapped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("branch"); got != "main" {
@@ -107,7 +102,6 @@ func TestBranchRunsCapped(t *testing.T) {
 	}
 }
 
-// A branch whose whole history fits in the window is not capped.
 func TestBranchRunsNotCapped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

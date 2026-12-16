@@ -1,19 +1,13 @@
-// Package delta computes — purely and without any IO — the input delta between
-// a failing workflow run and the last green run of the same workflow+branch:
-// commit range, lockfile and workflow-file changes, resolved action SHAs, and
-// runner image. The cli adapter gathers an Evidence snapshot (all IO lives
-// there); Build reasons over it. Keep this package dependency-free (stdlib +
-// model) so the report logic stays unit-testable with no network.
+// Package delta computes what changed between a failing run and the last green run of
+// the same workflow and branch. It does no IO: the cli adapter gathers the Evidence.
+// It imports only the standard library and model, so tests need no network.
 package delta
 
 import "time"
 
-// DefaultBudgetBytes bounds the report's variable-length lists. Smaller than
-// root's 8 KiB log budget: delta's lists are structured summaries, not logs.
+// DefaultBudgetBytes is half of root's: delta's lists are summaries and not logs.
 const DefaultBudgetBytes = 4096
 
-// Config is the feature's knob namespace; the cli seeds its flag defaults from
-// Default() so --help shows the real values.
 type Config struct {
 	BudgetBytes int
 }
@@ -22,8 +16,6 @@ func Default() Config {
 	return Config{BudgetBytes: DefaultBudgetBytes}
 }
 
-// RunMeta identifies one side of the comparison. StartedAt is used only for
-// the green run's age; a zero value simply omits age_days.
 type RunMeta struct {
 	ID        int64
 	SHA       string
@@ -32,14 +24,13 @@ type RunMeta struct {
 	StartedAt time.Time
 }
 
-// JobOutcome is one job's terminal state. Job identity is the exact display
-// name (the matrix identity), as everywhere in cifail.
+// JobOutcome is identified by the exact display name, which includes the matrix
+// values.
 type JobOutcome struct {
 	Name       string
 	Conclusion string
 }
 
-// FileChange is one changed file from the commit comparison.
 type FileChange struct {
 	Path      string
 	Additions int
@@ -47,8 +38,8 @@ type FileChange struct {
 	Patch     string
 }
 
-// Comparison is the green...failing commit comparison. Capped reports the
-// compare API's file-listing limit was hit (survey may be incomplete).
+// Comparison is Capped when the API's limit on listed files was hit, so files may be
+// missing.
 type Comparison struct {
 	AheadBy  int
 	BehindBy int
@@ -56,16 +47,15 @@ type Comparison struct {
 	Capped   bool
 }
 
-// SetupLog is one job's 'Set up job' step text (or the head of its whole-job
-// log when the per-step file is absent from the archive).
+// SetupLog is the 'Set up job' step, or the whole job log when the archive has no
+// file for the step. The same block is at its head.
 type SetupLog struct {
 	Job  string
 	Text string
 }
 
-// Evidence is the materialized snapshot Build reasons over — gathered by the
-// cli adapter (all IO), decided here (no IO). Nil/empty optional fields mean
-// the data was unavailable; the *Note fields say why, verbatim for the report.
+// Evidence leaves a field nil or empty when the data was not available. The *Note
+// fields say why and go into the report as they are.
 type Evidence struct {
 	Failing RunMeta
 	Green   *RunMeta // nil: no green run of this workflow on the branch

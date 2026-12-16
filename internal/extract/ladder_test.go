@@ -9,8 +9,6 @@ func TestSeverity_ranksBySeverity(t *testing.T) {
 	warnLine := "warning: this API is deprecated"
 	plainLine := "==> running the build now"
 
-	// crash/fatal outranks a test failure outranks a plain error outranks a
-	// warning outranks a non-matching line.
 	if Severity(panicLine) <= Severity(failLine) {
 		t.Errorf("panic (%d) should outrank FAIL (%d)", Severity(panicLine), Severity(failLine))
 	}
@@ -29,8 +27,6 @@ func TestSeverity_ranksBySeverity(t *testing.T) {
 }
 
 func TestSeverity_knownErrorForms(t *testing.T) {
-	// Forms the memo calls out as the real signal in CI logs; each must score
-	// above zero so the budget keeps them.
 	matched := []string{
 		"##[error]Process completed with exit code 1.",
 		"--- FAIL: TestFoo/case_2 (0.01s)",

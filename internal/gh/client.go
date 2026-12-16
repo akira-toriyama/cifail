@@ -1,8 +1,5 @@
-// Package gh talks to the GitHub REST API for cifail: it reuses the user's `gh`
-// CLI token (no separate auth or per-repo config), resolves a PR/branch/run to
-// its latest failing workflow run, and downloads the run log archive once to
-// pull out the failed steps. It returns raw data (run metadata, failed jobs and
-// steps, per-step log text, annotations); the extract package does the paring.
+// Package gh is the only package that talks to GitHub. It returns raw data and leaves
+// the cutting to extract.
 package gh
 
 import (
@@ -26,7 +23,6 @@ const (
 	httpTimeout = 30 * time.Second
 )
 
-// Client is an authenticated GitHub API client scoped to one repository.
 type Client struct {
 	Owner string
 	Repo  string
@@ -35,9 +31,7 @@ type Client struct {
 	base  string
 }
 
-// NewClient builds a client for owner/repo, reusing the `gh` CLI's token. The
-// token is fetched via `gh auth token` (cancellable via ctx), so cifail needs no
-// auth of its own.
+// NewClient takes the token from `gh auth token`, so cifail needs no setup of its own.
 func NewClient(ctx context.Context, owner, repo string) (*Client, error) {
 	token, err := ghAuthToken(ctx)
 	if err != nil {
@@ -52,9 +46,6 @@ func NewClient(ctx context.Context, owner, repo string) (*Client, error) {
 	}, nil
 }
 
-// ghAuthToken shells out to `gh auth token` to reuse the user's existing
-// GitHub authentication. exec.CommandContext ties the child to ctx so a Ctrl-C
-// kills it instead of orphaning it.
 func ghAuthToken(ctx context.Context) (string, error) {
 	// #nosec G204 -- fixed argv (`gh auth token`); no user input reaches the argv.
 	out, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
@@ -68,8 +59,6 @@ func ghAuthToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-// newRequest builds an authenticated GET for an API path (absolute, starting
-// with "/") or a full URL, bound to ctx so the request is cancellable.
 func (c *Client) newRequest(ctx context.Context, pathOrURL string) (*http.Request, error) {
 	url := pathOrURL
 	if strings.HasPrefix(pathOrURL, "/") {
@@ -113,8 +102,6 @@ func (c *Client) getJSONStatus(ctx context.Context, path string, v any) (int, er
 	return resp.StatusCode, nil
 }
 
-// getRaw GETs a path (following redirects, e.g. the log archive's signed URL)
-// and returns the raw body bytes.
 func (c *Client) getRaw(ctx context.Context, path string) ([]byte, error) {
 	req, err := c.newRequest(ctx, path)
 	if err != nil {
@@ -135,8 +122,6 @@ func (c *Client) getRaw(ctx context.Context, path string) ([]byte, error) {
 	return b, nil
 }
 
-// statusError turns a non-200 response into a typed error, mapping auth/rate
-// problems to actionable messages.
 func (c *Client) statusError(path string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	msg := strings.TrimSpace(string(body))

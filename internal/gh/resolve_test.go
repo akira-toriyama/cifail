@@ -15,8 +15,6 @@ func testClient(srv *httptest.Server) *Client {
 	return &Client{Owner: "o", Repo: "r", token: "t", http: srv.Client(), base: srv.URL}
 }
 
-// latestFailure walks the newest-first run list and returns the first COMPLETED
-// failure, skipping in-progress and success runs — the branch/PR resolution path.
 func TestResolveRunBranchPicksNewestCompletedFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/runs") {
@@ -42,8 +40,6 @@ func TestResolveRunBranchPicksNewestCompletedFailure(t *testing.T) {
 	}
 }
 
-// A branch/PR with no failing run is a soft miss (exit 1), not an error — a
-// stable point of the exit-code contract.
 func TestResolveRunNoFailingRunIsSoftMiss(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -58,8 +54,6 @@ func TestResolveRunNoFailingRunIsSoftMiss(t *testing.T) {
 	}
 }
 
-// An explicit --run whose conclusion is not failure is also a soft miss (the run
-// metadata is returned so a caller can see why), exit 1.
 func TestResolveRunByIDNonFailureIsSoftMiss(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/runs/42") {
@@ -79,7 +73,6 @@ func TestResolveRunByIDNonFailureIsSoftMiss(t *testing.T) {
 	}
 }
 
-// A PR whose head has no sha can't be resolved to a run — an API error, exit 3.
 func TestResolveRunPRWithoutHeadSHA(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/pulls/9") {
@@ -96,7 +89,6 @@ func TestResolveRunPRWithoutHeadSHA(t *testing.T) {
 	}
 }
 
-// A zero Target reaches no network — it is a usage error (exit 2).
 func TestResolveRunZeroTargetIsUsage(t *testing.T) {
 	c := &Client{Owner: "o", Repo: "r", token: "t", http: http.DefaultClient, base: "http://127.0.0.1:0"}
 	_, err := c.ResolveRun(context.Background(), Target{})

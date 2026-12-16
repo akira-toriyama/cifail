@@ -21,8 +21,6 @@ func TestBuildCommitRange(t *testing.T) {
 	if cr.AheadBy != 3 || cr.BehindBy != 1 || cr.FilesChanged != 5 {
 		t.Errorf("counts = %+v, want ahead 3 / behind 1 / files 5", cr)
 	}
-	// Largest dir first; ties by name ascending ("." sorts before "src/api");
-	// root files under ".".
 	wantDirs := []string{". (2)", "src/api (2)", ".github/workflows (1)"}
 	if !reflect.DeepEqual(cr.TopDirs, wantDirs) {
 		t.Errorf("TopDirs = %v, want %v", cr.TopDirs, wantDirs)
@@ -39,8 +37,6 @@ func TestBuildCommitRange(t *testing.T) {
 	}
 }
 
-// A workflow patch whose uses: lines did not move (or only appear on one side)
-// must yield an empty — but non-nil — uses_changed.
 func TestUsesChangedNoPairs(t *testing.T) {
 	got := usesChanged("@@ -1 +1 @@\n+      - uses: actions/cache@v4\n- name: x")
 	if got == nil || len(got) != 0 {
@@ -48,8 +44,6 @@ func TestUsesChangedNoPairs(t *testing.T) {
 	}
 }
 
-// SHA-pinned refs with a trailing version comment must compare on the ref
-// token only (the comment is not part of the ref).
 func TestUsesChangedShaPinned(t *testing.T) {
 	patch := "-        uses: actions/checkout@11bd719 # v4.2.2\n+        uses: actions/checkout@08c6903 # v5.0.0"
 	want := []string{"actions/checkout 11bd719→08c6903"}
@@ -71,9 +65,7 @@ func TestTopDir(t *testing.T) {
 	}
 }
 
-// A commented-out or comment-mentioned `uses:` is not a live version change —
-// the tightened regex must reject it instead of fabricating a bump (the bug the
-// old unanchored `.*\buses:` had).
+// An earlier pattern without an anchor read these as version bumps.
 func TestUsesChangedRejectsComments(t *testing.T) {
 	patch := "-        uses: actions/checkout@v4\n" +
 		"+        # uses: actions/checkout@v5\n" +
@@ -83,7 +75,6 @@ func TestUsesChangedRejectsComments(t *testing.T) {
 	}
 }
 
-// Quoted ref values (valid YAML) must be captured with the quotes stripped.
 func TestUsesChangedQuotedValues(t *testing.T) {
 	patch := "-        uses: \"actions/checkout@v4\"\n" +
 		"+        uses: 'actions/checkout@v5'"
