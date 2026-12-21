@@ -101,7 +101,7 @@ The pure `extract`/`model`/`wait` packages take ctx but still do no IO.
   the toolchain via `go-version-file: go.mod`. Run `sh scripts/check.sh` before a
   PR — it mirrors CI (build, vet, `go test -race`, golangci-lint, govulncheck).
 - **Fleet-managed files** (`.github/workflows/commit-lint.yml`, `taplo.yml`,
-  `task-status.yml`, `.github/dependabot.yml`) are distributed by fleet-sync from
+  `task-lane.yml`, `.github/dependabot.yml`) are distributed by fleet-sync from
   `akira-toriyama/.github`. Do NOT hand-edit per-repo copies — they get
   overwritten. In particular, `dependabot.yml` is actions-only upstream; a `gomod`
   entry belongs in the canonical template, not here.
