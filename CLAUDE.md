@@ -1,10 +1,10 @@
 # CLAUDE.md — cifail
 
-cifail is a small Go CLI that extracts a GitHub Actions run's **failing** logs in
-a bounded, high-signal form for agents (see [README.md](README.md) for the what
-and why). This file is the working contract for editing it.
+cifail は小さな Go の CLI で、GitHub Actions の run の **失敗した** ログを、量に上限があり信号の濃い形で、agent の
+ために取り出す（何をするものか、なぜあるかは [README.md](README.md)）。このファイルは、cifail を編集するときの
+作業の契約である。
 
-## Architecture (dependency direction points inward)
+## architecture（依存の向きは内側）
 
 ```
 cmd/cifail            → os.Exit(cli.Execute())
@@ -31,86 +31,74 @@ internal/core         → exit-code contract + structured Error
 internal/version      → build version/commit/date (ldflags-injected)
 ```
 
-- `internal/extract` and `internal/model` are pure and dependency-free — keep
-  them that way so the budget logic stays unit-testable without a network.
-- All GitHub IO goes through `internal/gh`. Do not call the API from `cli`.
+- `internal/extract` と `internal/model` は純粋で、依存を持たない。予算のロジックをネットワークなしで unit test
+  できるように、そのまま保つ。
+- GitHub の IO はすべて `internal/gh` を通す。`cli` から API を呼ばない。
 
-## Exit-code contract (stable — scripts and agents branch on it)
+## exit code の契約（安定。script と agent がこれで分岐する）
 
-`cifail --help` states the base codes to the user (`0` extracted · `1` no
-failing run · `2` usage · `3` API/IO · `130` interrupted) and the stderr error
-object, and `wait`, `flake` and `delta` state their own in their `--help`.
-`internal/core/errors.go` defines them. Change a code and the help text that states it together. The
-paragraphs below hold why each command maps its outcomes the way it does.
+基本の code（`0` 取り出した · `1` 失敗した run が無い · `2` 使い方 · `3` API/IO · `130` 中断）と stderr の error
+object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`delta` は、それぞれの `--help` で自分の code を
+述べる。定義は `internal/core/errors.go` にある。code を変えるときは、それを述べる help の文も一緒に変える。下の
+段落は、各コマンドが結果をその code に対応させる理由を持つ。
 
-The `wait` subcommand extends this with `124` (runs not concluded within the
-call/deadline — the conclusion says `pending`=re-run vs `timed_out`); in
-`wait`, `1` means the CI run went red (failure/cancelled). `wait` writes its
-verdict to **stdout** even on a nonzero exit (no stderr envelope) via
-`core.Error.Silent`.
+`wait` subcommand は、これに `124` を足す（呼び出し時間か deadline のうちに run が終わらなかった。conclusion が
+`pending`=再実行 と `timed_out` を区別する）。`wait` での `1` は、CI の run が赤になったこと（failure/cancelled）を
+意味する。`wait` は、exit が 0 でないときも、`core.Error.Silent` によって verdict を **stdout** に書く（stderr の
+envelope は無い）。
 
-A GitHub rate limit is not exit `3` in `wait`. `internal/gh` returns it as a
-`core.RateLimitError` with the reset time, and `wait.Run` sleeps until then. That
-is why the target is resolved through `Poller.Target` inside the loop: `--pr` and
-a short `--sha` cost a request too, and one made before the loop would fail.
+GitHub の rate limit は、`wait` では exit `3` にならない。`internal/gh` がそれを、reset の時刻を持つ
+`core.RateLimitError` として返し、`wait.Run` がその時刻まで sleep する。対象を loop の中で `Poller.Target` を通して
+解決するのは、このためである。`--pr` と短い `--sha` も request を使うので、loop の前に出した request は失敗する
+ことになる。
 
-`wait` does not trust the run list alone to end a wait. The list filtered by
-`head_sha` can omit a queued run of the commit (measured once: chord pull
-request 245, 2026-12-07), which read as green. When every listed run has
-completed, `wait.Run` asks the Poller for the commit's GitHub Actions check
-suites and treats a suite with no listed run as an unfinished or failed run
-(`RunState.Unlisted`). Only the `github-actions` app's suites count: another
-app's suite can stay queued for good.
+`wait` は、run の一覧だけを信じて待ちを終えることはしない。`head_sha` で絞った一覧は、その commit の queued の run を
+落とすことがあり（1 回測定: chord の pull request 245、2026-12-07）、それが緑と読まれた。一覧の run がすべて完了すると、
+`wait.Run` は、その commit の GitHub Actions の check suite を Poller に尋ね、一覧に run の無い suite を、終わって
+いない run か失敗した run として扱う（`RunState.Unlisted`）。数えるのは `github-actions` app の suite だけである。
+ほかの app の suite は、いつまでも queued のままのことがある。
 
-`wait` is the one command whose default output is text, not JSON. Its caller
-reads the verdict and acts on it, and the JSON form has to be reshaped before it
-can be read. `--json` / `--ndjson` print the `model.Verdict` unchanged. The text
-is an interface: `internal/cli/waittext_test.go` pins it line by line, so change
-the two together.
+`wait` は、既定の出力が JSON ではなくテキストである唯一のコマンドである。呼び出し側は verdict を読んで行動するが、
+JSON の形は、読む前に整形し直さなければならない。`--json` / `--ndjson` は、`model.Verdict` をそのまま出力する。
+このテキストは interface である。`internal/cli/waittext_test.go` が 1 行ずつ固定しているので、2 つは一緒に変える。
 
-The `flake` subcommand keeps the base contract and maps **both** verdicts
-(`likely_flaky` and `insufficient_evidence`) to `0` — a produced judgement is a
-successful output; the agent branches on the JSON `verdict` field (as `extract`
-returns `0` for any produced Result). `1` there means the target run was not red
-/ not found (the `ResolveRun` soft miss). Deliberately no distinct code per
-verdict: `1` already means no-failure (root) and red (`wait`), so overloading it
-would break `&&` chains. The rerun-vs-debug honesty gate — `likely_flaky` only on
-same-sha divergence, base rate never escalates it — lives in `internal/flake`.
+`flake` subcommand は基本の契約を保ち、**両方の** verdict（`likely_flaky` と `insufficient_evidence`）を `0` に対応
+させる。判定を出せたことは、成功した出力である。agent は JSON の `verdict` field で分岐する（`extract` が、出せた
+Result には何でも `0` を返すのと同じ）。ここでの `1` は、対象の run が赤でなかったか、見つからなかったことを意味する
+（`ResolveRun` の soft miss）。verdict ごとに別の code を付けないのは、意図したことである。`1` はすでに「失敗が無い」
+（root）と「赤」（`wait`）を意味するので、さらに意味を重ねると `&&` の連鎖が壊れる。再実行か debug かを分ける honesty
+gate は `internal/flake` にある。`likely_flaky` になるのは same-sha の食い違いがあるときだけで、base rate がそこへ
+引き上げることは決してない。
 
-The `delta` subcommand keeps the base contract: any produced report exits `0`
-(degraded reports included — no green baseline in retention, expired log
-archives, zero-commit; the JSON `note` explains), so agents branch on
-`last_green` / `same_commit` / `note`, not the exit code. `1` remains the
-ResolveRun soft miss. There is deliberately no per-verdict exit code and no
-ExitCode func in internal/delta — delta has no verdict enum to guard.
+`delta` subcommand は基本の契約を保つ。出せた report は、どれも `0` で終わる（degraded な report も含む。保持期間の
+中に緑の baseline が無い、ログの archive の期限切れ、zero-commit。JSON の `note` が説明する）。だから agent は、exit
+code ではなく `last_green` / `same_commit` / `note` で分岐する。`1` は、やはり ResolveRun の soft miss である。
+verdict ごとの exit code が無いことも、internal/delta に ExitCode func が無いことも、意図したことである。delta には、
+守るべき verdict の enum が無い。
 
-`130` is interrupted: `Execute` derives a root ctx from `signal.NotifyContext`
-(SIGINT/SIGTERM), threaded through `gh` (git/gh via `exec.CommandContext`, HTTP
-via `NewRequestWithContext`) and `wait`'s poll loop + injected `Clock.Sleep`, so a
-Ctrl-C cancels in-flight work and exits `130` (silent); a second Ctrl-C hard-kills.
-The pure `extract`/`model`/`wait` packages take ctx but still do no IO.
+`130` は中断である。`Execute` は `signal.NotifyContext`（SIGINT/SIGTERM）から root ctx を作り、それを `gh`（git/gh は
+`exec.CommandContext`、HTTP は `NewRequestWithContext`）と、`wait` の poll loop + 注入された `Clock.Sleep` に通す。
+だから Ctrl-C は進行中の作業を取り消し、`130` で終わる（出力なし）。2 回目の Ctrl-C は強制終了する。純粋な
+`extract`/`model`/`wait` の package は ctx を受け取るが、やはり IO はしない。
 
-## Conventions
+## 慣習
 
-- **Commits**: `<:code:>[(<scope>)]<sigil> <subject>`; the sigil, not the gitmoji,
-  drives the release semver, and `glyph.toml` is the grammar. Subject and body in
-  English. See
-  <https://github.com/akira-toriyama/.github/blob/main/CONTRIBUTING.md>. What a
-  major version is for: README, "Compatibility".
-- **Go**: the go.mod floor is a supported minor (never an EOL pin); CI resolves
-  the toolchain via `go-version-file: go.mod`. Run `sh scripts/check.sh` before a
-  PR — it mirrors CI (build, vet, `go test -race`, golangci-lint, govulncheck).
-- **Fleet-managed files** (`.github/workflows/commit-lint.yml`, `taplo.yml`,
-  `task-lane.yml`, `.github/dependabot.yml`) are distributed by fleet-sync from
-  `akira-toriyama/.github`. Do NOT hand-edit per-repo copies — they get
-  overwritten. In particular, `dependabot.yml` is actions-only upstream; a `gomod`
-  entry belongs in the canonical template, not here.
-- **Actions are SHA-pinned** with a `# vX.Y.Z` comment so Dependabot can follow.
+- **commit**: `<:code:>[(<scope>)]<sigil> <subject>`。release の semver を決めるのは、gitmoji ではなく sigil で、
+  文法は `glyph.toml` である。subject と本文は英語。
+  <https://github.com/akira-toriyama/.github/blob/main/CONTRIBUTING.md> を見る。major version が何のためにあるかは、
+  README の「Compatibility」にある。
+- **Go**: go.mod の下限は、サポート中の minor にする（EOL の版に固定することは決してしない）。CI は toolchain を
+  `go-version-file: go.mod` で解決する。PR の前に `sh scripts/check.sh` を実行する。これは CI の写しである（build、
+  vet、`go test -race`、golangci-lint、govulncheck）。
+- **fleet が管理するファイル**（`.github/workflows/commit-lint.yml`、`taplo.yml`、`task-lane.yml`、
+  `.github/dependabot.yml`）は、fleet-sync が `akira-toriyama/.github` から配る。repo ごとの写しを手で編集しない。
+  上書きされる。特に `dependabot.yml` は、上流では actions だけを持つ。`gomod` の項目を書く場所は、ここではなく正本の
+  template である。
+- **action は SHA で pin する**。Dependabot が追えるように、`# vX.Y.Z` のコメントを付ける。
 
-## Release
+## release
 
-Tag-driven: compute the next tag with `glyph bump --since-tag`, then push
-`vX.Y.Z` → `release.yml` renders the notes with `glyph notes` and runs GoReleaser
-(binaries, checksums, Homebrew cask to `akira-toriyama/homebrew-tap`) and
-attaches a build provenance attestation. Version/commit/date are stamped via ldflags; a
-source/nix build reports `dev` + the commit (never a hardcoded release string).
+tag で動く。次の tag を `glyph bump --since-tag` で計算し、`vX.Y.Z` を push する。すると `release.yml` が、
+`glyph notes` で notes を作り、GoReleaser を実行し（binary、checksum、`akira-toriyama/homebrew-tap` への Homebrew
+cask）、build provenance attestation を付ける。version/commit/date は ldflags で刻む。source/nix の build は `dev` + commit を報告する
+（release の文字列を hardcode することは決してしない）。
