@@ -42,6 +42,7 @@ type fakeGH struct {
 	logsByID   map[int64]string // a job without an entry has no log
 	byIDErr    error
 	anns       map[int64][]model.Annotation
+	annErr     error
 }
 
 func (f fakeGH) ResolveRedRun(context.Context, gh.Target) (model.Run, error) { return f.run, nil }
@@ -56,8 +57,8 @@ func (f fakeGH) JobLogByID(_ context.Context, jobID int64) (string, bool, error)
 	s, ok := f.logsByID[jobID]
 	return s, ok, f.byIDErr
 }
-func (f fakeGH) Annotations(_ context.Context, jobID int64) []model.Annotation {
-	return f.anns[jobID]
+func (f fakeGH) Annotations(_ context.Context, jobID int64) ([]model.Annotation, error) {
+	return f.anns[jobID], f.annErr
 }
 
 func TestCollectJobWithNoStepsUsesJobLog(t *testing.T) {
@@ -298,6 +299,49 @@ func TestCollectNoFailingJobNote(t *testing.T) {
 				t.Errorf("note:\n got %s\nwant %s", res.Note, tc.want)
 			}
 		})
+	}
+}
+
+// The jobs are those of akira-toriyama/dotfiles run 51194778870, where ci-gate failed
+// because the smoke job was cancelled.
+func TestCollectCancelledRunWithAFailedGateJob(t *testing.T) {
+	f := fakeGH{
+		failedJobs: []gh.FailedJob{{ID: 9, Name: "ci-gate", Conclusion: "failure"}},
+		allJobs:    []gh.JobResult{{ID: 8, Name: "smoke", Conclusion: "cancelled"}, {ID: 9, Name: "ci-gate", Conclusion: "failure"}},
+		archive:    fakeArchive{jobLogs: map[string]string{"ci-gate": "##[error]Process completed with exit code 1."}},
+		anns:       map[int64][]model.Annotation{8: {{Level: "failure", Message: "Canceling since a newer run exists"}}},
+	}
+	for conclusion, want := range map[string]string{
+		"cancelled": `job "smoke" was cancelled (Canceling since a newer run exists)`,
+		"failure":   "",
+	} {
+		f.run = model.Run{ID: 1, Conclusion: conclusion}
+		res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+		if err != nil {
+			t.Fatalf("collectFrom: %v", err)
+		}
+		if len(res.Jobs) != 1 || !excerptsContain(res.Jobs[0].FailedSteps[0].Excerpts, "exit code 1") {
+			t.Errorf("%s: jobs = %+v, want ci-gate with its log", conclusion, res.Jobs)
+		}
+		if res.Note != want {
+			t.Errorf("%s: note = %q, want %q", conclusion, res.Note, want)
+		}
+	}
+}
+
+func TestCollectSaysThatAReasonCouldNotBeRead(t *testing.T) {
+	f := fakeGH{
+		run:     model.Run{ID: 1, Conclusion: "cancelled"},
+		allJobs: []gh.JobResult{{ID: 8, Name: "a", Conclusion: "cancelled"}, {ID: 9, Name: "b", Conclusion: "cancelled"}},
+		annErr:  core.APIf("GitHub API 502\nBad Gateway"),
+	}
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+	if err != nil {
+		t.Fatalf("collectFrom: %v", err)
+	}
+	want := `no job of this run failed: job "a" was cancelled, job "b" was cancelled; not every reason could be read: GitHub API 502 Bad Gateway`
+	if res.Note != want {
+		t.Errorf("note:\n got %s\nwant %s", res.Note, want)
 	}
 }
 

@@ -83,7 +83,8 @@ func newRootCmd() *cobra.Command {
 			"keeps its start and its end around the mark [... N bytes omitted ...]. A run\n" +
 			"with no failed job prints the run, no jobs, and a note with the cause: its jobs\n" +
 			"were cancelled, with GitHub's reason (a newer run, a time limit, no runner), or\n" +
-			"the workflow file has a syntax error.\n\n" +
+			"the workflow file has a syntax error. The note of a cancelled run gives that\n" +
+			"reason also when a job failed.\n\n" +
 			"Exit codes: 0 a red run was found, and its log or the cause printed · 1 no red\n" +
 			"run for the target, or the run has not finished · 2 usage, fix the arguments ·\n" +
 			"3 GitHub API, network or IO failure · 130 interrupted. On 1, 2 and 3 one\n" +

@@ -16,13 +16,11 @@ type apiAnnotation struct {
 	Message         string `json:"message"`
 }
 
-// Annotations can take the job id because a job's check run has the same id. It is
-// best-effort and returns nil on any error: most jobs have no annotation, and the
-// excerpts stand without one.
-func (c *Client) Annotations(ctx context.Context, jobID int64) []model.Annotation {
+// Annotations can take the job id because a job's check run has the same id.
+func (c *Client) Annotations(ctx context.Context, jobID int64) ([]model.Annotation, error) {
 	var raw []apiAnnotation
 	if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/check-runs/%d/annotations", jobID)), &raw); err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]model.Annotation, 0, len(raw))
 	for _, a := range raw {
@@ -35,5 +33,5 @@ func (c *Client) Annotations(ctx context.Context, jobID int64) []model.Annotatio
 			Title:     a.Title,
 		})
 	}
-	return out
+	return out, nil
 }

@@ -45,7 +45,9 @@ object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`d
 
 素の `cifail --run` は、conclusion が `failure`・`cancelled`・`timed_out`・`startup_failure` の run に `0` を返す
 （`gh.ResolveRedRun`）。prq は、この 4 つの check に `cifail --run <id>` を示す。落ちた job が無い run では、`note` に
-書く理由が、呼び出し側の求めた答えである。`flake` と `delta` は、落ちた job を比べるので、`failure` の run だけを受ける
+書く理由が、呼び出し側の求めた答えである。`cancelled` の run では、落ちた job があっても、止められた job の理由を
+`note` に書く。ほかの job が止められると落ちる gate の job（dotfiles の `ci-gate`、glyph の `mutations`）の log には、
+その理由が無い。`flake` と `delta` は、落ちた job を比べるので、`failure` の run だけを受ける
 （`gh.ResolveRun`）。`--pr` と `--branch` は、どのコマンドでも `failure` の run だけを探す。まだ終わっていない run は `1` で、
 message が `cifail wait --run <id>` を示す。`124` は返さない。それは `wait` だけの code である。
 

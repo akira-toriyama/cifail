@@ -21,7 +21,7 @@ type ghAPI interface {
 	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
 	FetchLogs(ctx context.Context, runID int64) (logArchive, error)
 	JobLogByID(ctx context.Context, jobID int64) (log string, ok bool, err error)
-	Annotations(ctx context.Context, jobID int64) []model.Annotation
+	Annotations(ctx context.Context, jobID int64) ([]model.Annotation, error)
 }
 
 type logArchive interface {
@@ -43,8 +43,8 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 
 // Collect returns a core.CodeNoFailure error when the target has no run that
 // gh.ResolveRedRun takes. A red run without a failed job is a result: its Note says why
-// it is red. A run whose logs
-// cannot be fetched is an error, because the logs are what the caller asked for.
+// it is red. A run whose logs cannot be fetched is an error, because the logs are what
+// the caller asked for.
 func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, false)
 }
@@ -91,8 +91,7 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 		if logErr == nil {
 			logErr = err
 		}
-		// The message can quote a response body, and a note is one line.
-		notes = append(notes, note+strings.Join(strings.Fields(err.Error()), " "))
+		notes = append(notes, note+oneLine(err))
 		return nil
 	}
 
@@ -130,6 +129,23 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 			jobOf = append(jobOf, ji)
 		}
 	}
+
+	// A gate job, which fails because another job was cancelled, can be the only failed
+	// job of a cancelled run. Its log does not say why that job was cancelled
+	// (akira-toriyama/dotfiles run 51194778870).
+	if run.Conclusion == "cancelled" {
+		all, err := c.AllJobs(ctx, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		cancelled, err := cancelledJobs(ctx, c, all)
+		if err != nil {
+			return nil, err
+		}
+		if cancelled != "" {
+			notes = append(notes, cancelled)
+		}
+	}
 	result.Note = strings.Join(notes, "; ")
 
 	outs, budget := extract.Extract(inputs, cfg)
@@ -148,14 +164,15 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 	// An annotation names its job and not its step, so it goes to the first failed
 	// step.
 	for ji, fj := range failedJobs {
-		anns := c.Annotations(ctx, fj.ID)
+		// Best-effort: most jobs have no annotation, and the excerpts stand without one.
+		anns, _ := c.Annotations(ctx, fj.ID)
 		if len(anns) > 0 && len(jobs[ji].FailedSteps) > 0 {
 			jobs[ji].FailedSteps[0].Annotations = anns
 		}
 	}
 
-	// Annotations swallows its errors, so without this check a Ctrl-C during the
-	// loop would end in a result and exit 0.
+	// The loop drops the errors of Annotations, so without this check a Ctrl-C during it
+	// would end in a result and exit 0.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -238,10 +255,8 @@ func fillLogs(ctx context.Context, c ghAPI, archive logArchive, fj gh.FailedJob,
 const maxCancelledJobs = 10
 
 // noFailingJobNote explains a red run none of whose jobs failed. Two causes are known.
-// The workflow file did not parse, so the run has no job at all. Or jobs were cancelled:
-// by a person, by a newer run, by their own time limit, or by GitHub when no hosted
-// runner picked them up. GitHub gives that reason only in the job's annotations, and the
-// first one of level failure holds it (measured 2026-12-23 on 40 cancelled jobs).
+// The workflow file did not parse, so the run has no job at all. Or jobs were cancelled
+// (see cancelledJobs).
 func noFailingJobNote(ctx context.Context, c ghAPI, run model.Run) (string, error) {
 	jobs, err := c.AllJobs(ctx, run.ID)
 	if err != nil {
@@ -261,7 +276,30 @@ func noFailingJobNote(ctx context.Context, c ghAPI, run model.Run) (string, erro
 		}
 		return fmt.Sprintf("this run %s without starting a job%s; open html_url for details", ended, cause), nil
 	}
+	cancelled, err := cancelledJobs(ctx, c, jobs)
+	if err != nil {
+		return "", err
+	}
+	if cancelled == "" {
+		return fmt.Sprintf("this run %s with no failing job; open html_url for details", ended), nil
+	}
+	note := "no job of this run failed: " + cancelled
+	// Not for a cancelled run: a person, a newer run or a time limit stopped it, and a
+	// rerun can be useless or end the same way.
+	if run.Conclusion == "failure" {
+		note += fmt.Sprintf("; `gh run rerun %d --failed` runs the cancelled jobs again", run.ID)
+	}
+	return note, nil
+}
+
+// cancelledJobs names the cancelled jobs, each with GitHub's reason, and returns "" when
+// there is none. A person, a newer run or the job's own time limit cancels a job, and so
+// does GitHub when no hosted runner picks it up. GitHub gives the reason only in the
+// job's annotations, and the first one of level failure holds it (measured 2026-12-23 on
+// 40 cancelled jobs).
+func cancelledJobs(ctx context.Context, c ghAPI, jobs []gh.JobResult) (string, error) {
 	var cancelled []string
+	var unread error
 	more := 0
 	for _, j := range jobs {
 		if j.Conclusion != "cancelled" {
@@ -272,7 +310,11 @@ func noFailingJobNote(ctx context.Context, c ghAPI, run model.Run) (string, erro
 			continue
 		}
 		s := fmt.Sprintf("job %q was cancelled", j.Name)
-		for _, a := range c.Annotations(ctx, j.ID) {
+		anns, err := c.Annotations(ctx, j.ID)
+		if err != nil {
+			unread = err
+		}
+		for _, a := range anns {
 			if a.Level == "failure" {
 				s += " (" + a.Message + ")"
 				break
@@ -280,21 +322,18 @@ func noFailingJobNote(ctx context.Context, c ghAPI, run model.Run) (string, erro
 		}
 		cancelled = append(cancelled, s)
 	}
-	// Annotations swallows its errors, an interrupt included.
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if len(cancelled) == 0 {
-		return fmt.Sprintf("this run %s with no failing job; open html_url for details", ended), nil
-	}
-	note := "no job of this run failed: " + strings.Join(cancelled, ", ")
+	list := strings.Join(cancelled, ", ")
 	if more > 0 {
-		note += fmt.Sprintf(", and %d more", more)
+		list += fmt.Sprintf(", and %d more", more)
 	}
-	// Not for a cancelled run: a person, a newer run or a time limit stopped it, and a
-	// rerun can be useless or end the same way.
-	if run.Conclusion == "failure" {
-		note += fmt.Sprintf("; `gh run rerun %d --failed` runs the cancelled jobs again", run.ID)
+	if unread != nil {
+		list += "; not every reason could be read: " + oneLine(unread)
 	}
-	return note, nil
+	return list, nil
 }
+
+// oneLine is for a note, which is one line. An error can quote a response body.
+func oneLine(err error) string { return strings.Join(strings.Fields(err.Error()), " ") }

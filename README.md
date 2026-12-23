@@ -115,7 +115,10 @@ How cifail gets there:
    (default) the current branch of the working directory. For a PR/branch it
    picks the newest run whose conclusion is `failure`. `--run` also takes a run
    that was cancelled, timed out or could not start. When no job of the run
-   failed, `jobs` is empty and `note` gives the cause.
+   failed, `jobs` is empty and `note` gives the cause. The `note` of a cancelled
+   run names its cancelled jobs with GitHub's reason, also when a job failed.
+   The log of a gate job, which fails because another job was cancelled, does not
+   hold that reason.
 2. **Find the failed steps** via `/actions/runs/{id}/jobs` (failed jobs → failed
    steps only).
 3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
