@@ -119,7 +119,9 @@ How cifail gets there:
 3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
    supplementary since they're sparse.
 4. **Download the log archive once** and pull out each failed step's log (the
-   per-step file when present, else the whole job log).
+   per-step file when present, else the whole job log). A job that is not in the
+   archive, or that shares its name with another job, has its log downloaded by
+   job id.
 5. **Extract within budget**: a severity ladder (`##[error]`, `--- FAIL`,
    `panic:`, `✘`, `error:`, …) finds the error lines; each is kept with context,
    the head and tail are anchored, and the budget is spent error-first and

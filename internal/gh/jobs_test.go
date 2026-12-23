@@ -43,6 +43,25 @@ func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
 	}
 }
 
+func TestFailedJobsMarksASharedLogName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"total_count":4,"jobs":[
+			{"id":1,"name":"build","conclusion":"success"},
+			{"id":2,"name":"build","conclusion":"failure"},
+			{"id":3,"name":"test (1, 11)","conclusion":"failure"},
+			{"id":4,"name":"test (11, 1)","conclusion":"success"}]}`)
+	}))
+	defer srv.Close()
+
+	failed, err := testClient(srv).FailedJobs(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("FailedJobs: %v", err)
+	}
+	if len(failed) != 2 || !failed[0].SharesLogName || failed[1].SharesLogName {
+		t.Errorf("failed = %+v, want only build to share its log name", failed)
+	}
+}
+
 func TestFailedJobsPaginates(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

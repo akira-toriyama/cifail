@@ -20,6 +20,7 @@ type ghAPI interface {
 	FailedJobs(ctx context.Context, runID int64) ([]gh.FailedJob, error)
 	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
 	FetchLogs(ctx context.Context, runID int64) (logArchive, error)
+	JobLogByID(ctx context.Context, jobID int64) (log string, ok bool, err error)
 	Annotations(ctx context.Context, jobID int64) []model.Annotation
 }
 
@@ -39,12 +40,6 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 	}
 	return a, nil
 }
-
-// noLogs stands in for an archive that could not be fetched.
-type noLogs struct{}
-
-func (noLogs) JobLog(string) (string, bool)       { return "", false }
-func (noLogs) StepLog(string, int) (string, bool) { return "", false }
 
 // Collect returns a core.CodeNoFailure error when the target has no failing run. A
 // failed run without a failing job is a result: its Note says why. A run whose logs
@@ -83,55 +78,65 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 		return result, nil
 	}
 
-	archive, logErr := c.FetchLogs(ctx, run.ID)
-	if logErr != nil {
-		_, limited := errors.AsType[*core.RateLimitError](logErr)
+	// goOn returns an error that ends the collection, and notes one that a partial result
+	// can carry. The caller gets the first of those next to the result.
+	var logErr error
+	var notes []string
+	goOn := func(err error, note string) error {
+		_, limited := errors.AsType[*core.RateLimitError](err)
 		if !partial || limited || ctx.Err() != nil {
-			return nil, logErr
+			return err
 		}
-		archive = noLogs{}
+		if logErr == nil {
+			logErr = err
+		}
 		// The message can quote a response body, and a note is one line.
-		result.Note = "no log excerpts: " + strings.Join(strings.Fields(logErr.Error()), " ")
+		notes = append(notes, note+strings.Join(strings.Fields(err.Error()), " "))
+		return nil
+	}
+
+	archive, err := c.FetchLogs(ctx, run.ID)
+	fetched := err == nil
+	if err != nil {
+		if err := goOn(err, "no log excerpts: "); err != nil {
+			return nil, err
+		}
 	}
 
 	// One flat list, so that all steps share one budget and the last failing step
 	// gets the first claim on it.
-	type ref struct{ job int }
 	var inputs []extract.StepInput
-	var refs []ref
+	var jobOf []int
 
 	jobs := make([]model.Job, len(failedJobs))
 	for ji, fj := range failedJobs {
 		jobs[ji] = model.Job{ID: fj.ID, Name: fj.Name, Conclusion: fj.Conclusion, HTMLURL: fj.HTMLURL}
 
-		if len(fj.Steps) == 0 {
-			// The failure is outside a step (cancelled, infrastructure).
-			log, _ := archive.JobLog(fj.Name)
-			inputs = append(inputs, extract.StepInput{Number: 0, Name: "(job log)", Log: log})
-			refs = append(refs, ref{ji})
-			continue
-		}
-
-		for si, s := range fj.Steps {
-			log, ok := archive.StepLog(fj.Name, s.Number)
-			if !ok {
-				// No file for this step in the archive. The whole job log goes to
-				// the last failed step only, or a large log would be repeated for
-				// every step.
-				if si == len(fj.Steps)-1 {
-					log, _ = archive.JobLog(fj.Name)
+		steps := stepInputs(fj)
+		if fetched {
+			note, err := fillLogs(ctx, c, archive, fj, steps)
+			if note != "" {
+				notes = append(notes, note)
+			}
+			if err != nil {
+				if err := goOn(err, fmt.Sprintf("job %q: no log excerpts: ", fj.Name)); err != nil {
+					return nil, err
 				}
 			}
-			inputs = append(inputs, extract.StepInput{Number: s.Number, Name: s.Name, Log: log})
-			refs = append(refs, ref{ji})
+		}
+		for _, in := range steps {
+			inputs = append(inputs, in)
+			jobOf = append(jobOf, ji)
 		}
 	}
+	result.Note = strings.Join(notes, "; ")
 
 	outs, budget := extract.Extract(inputs, cfg)
 	result.Budget = budget
 
 	for k, o := range outs {
-		jobs[refs[k].job].FailedSteps = append(jobs[refs[k].job].FailedSteps, model.FailedStep{
+		j := &jobs[jobOf[k]]
+		j.FailedSteps = append(j.FailedSteps, model.FailedStep{
 			Number:       o.Number,
 			Name:         o.Name,
 			Excerpts:     o.Excerpts,
@@ -156,6 +161,63 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 
 	result.Jobs = jobs
 	return result, logErr
+}
+
+// stepInputs lists the failed steps of a job, without their logs. A job that failed
+// outside a step (cancelled, infrastructure) gets one entry for the whole job.
+func stepInputs(fj gh.FailedJob) []extract.StepInput {
+	if len(fj.Steps) == 0 {
+		return []extract.StepInput{{Number: 0, Name: "(job log)"}}
+	}
+	steps := make([]extract.StepInput, len(fj.Steps))
+	for i, s := range fj.Steps {
+		steps[i] = extract.StepInput{Number: s.Number, Name: s.Name}
+	}
+	return steps
+}
+
+// fillLogs gives each entry of stepInputs its log: the step's file in the archive, else
+// the job log. It never takes the log of another job. The note names a job that has no
+// log.
+func fillLogs(ctx context.Context, c ghAPI, archive logArchive, fj gh.FailedJob, steps []extract.StepInput) (note string, err error) {
+	var noFile []int
+	for i := range steps {
+		ok := false
+		if len(fj.Steps) > 0 && !fj.SharesLogName {
+			steps[i].Log, ok = archive.StepLog(fj.Name, steps[i].Number)
+		}
+		if !ok {
+			noFile = append(noFile, i)
+		}
+	}
+	if len(noFile) == 0 {
+		return "", nil
+	}
+
+	var jobLog string
+	ok := false
+	if !fj.SharesLogName {
+		jobLog, ok = archive.JobLog(fj.Name)
+	}
+	if !ok {
+		if jobLog, ok, err = c.JobLogByID(ctx, fj.ID); err != nil {
+			return "", err
+		}
+	}
+	if !ok {
+		return fmt.Sprintf("job %q: no log excerpts: GitHub has no log of this job", fj.Name), nil
+	}
+
+	if len(fj.Steps) == 0 {
+		steps[0].Log = jobLog
+		return "", nil
+	}
+	// The whole job log goes to the last failed step only, or a large log would be
+	// repeated for every step.
+	if last := len(steps) - 1; noFile[len(noFile)-1] == last {
+		steps[last].Log = jobLog
+	}
+	return "", nil
 }
 
 // noFailingJobNote explains a run GitHub concluded as a failure although none of

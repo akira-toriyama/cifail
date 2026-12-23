@@ -3,6 +3,8 @@ package collect
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,7 +14,8 @@ import (
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
-// fakeArchive looks a job up by its exact name, where the real archive normalizes it.
+// fakeArchive looks a job up by its exact name, where the real archive spells some
+// characters in another way.
 type fakeArchive struct {
 	jobLogs  map[string]string
 	stepLogs map[string]map[int]string
@@ -34,6 +37,8 @@ type fakeGH struct {
 	allJobs    []gh.JobResult
 	archive    logArchive
 	logErr     error
+	logsByID   map[int64]string // a job without an entry has no log
+	byIDErr    error
 	anns       map[int64][]model.Annotation
 }
 
@@ -45,6 +50,10 @@ func (f fakeGH) AllJobs(context.Context, int64) ([]gh.JobResult, error) {
 	return f.allJobs, nil
 }
 func (f fakeGH) FetchLogs(context.Context, int64) (logArchive, error) { return f.archive, f.logErr }
+func (f fakeGH) JobLogByID(_ context.Context, jobID int64) (string, bool, error) {
+	s, ok := f.logsByID[jobID]
+	return s, ok, f.byIDErr
+}
 func (f fakeGH) Annotations(_ context.Context, jobID int64) []model.Annotation {
 	return f.anns[jobID]
 }
@@ -89,6 +98,74 @@ func TestCollectMissingStepFileAttachesJobLogToLastStep(t *testing.T) {
 	}
 	if !excerptsContain(steps[1].Excerpts, "exit code 1") {
 		t.Errorf("last step excerpts = %+v, want the fallback job log", steps[1].Excerpts)
+	}
+}
+
+// The archive does not say which of two jobs with one name a file belongs to, and it has
+// no file of a job that a rerun left out (ridge run 49598919809).
+func TestCollectAsksForTheLogByIDWhenTheArchiveCannotTell(t *testing.T) {
+	archive := fakeArchive{
+		jobLogs:  map[string]string{"build": "log of the other build"},
+		stepLogs: map[string]map[int]string{"build": {3: "step of the other build"}},
+	}
+	for _, tc := range []struct {
+		name string
+		job  gh.FailedJob
+	}{
+		{"shared name", gh.FailedJob{ID: 9, Name: "build", SharesLogName: true}},
+		{"shared name with a failed step", gh.FailedJob{ID: 9, Name: "build", SharesLogName: true, Steps: []gh.FailedStep{{Number: 3, Name: "make"}}}},
+		{"not in the archive", gh.FailedJob{ID: 9, Name: "contract"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure"}, failedJobs: []gh.FailedJob{tc.job}, archive: archive,
+				logsByID: map[int64]string{9: "##[error]own log"}}
+			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+			if err != nil {
+				t.Fatalf("collectFrom: %v", err)
+			}
+			if got := excerptLines(res.Jobs[0].FailedSteps[0].Excerpts); !slices.Equal(got, []string{"##[error]own log"}) {
+				t.Errorf("lines = %q, want the job's own log", got)
+			}
+
+			f.logsByID = nil
+			res, err = collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+			if err != nil {
+				t.Fatalf("collectFrom: %v", err)
+			}
+			if got := excerptLines(res.Jobs[0].FailedSteps[0].Excerpts); len(got) != 0 {
+				t.Errorf("lines = %q, want none", got)
+			}
+			if want := fmt.Sprintf("job %q: no log excerpts: GitHub has no log of this job", tc.job.Name); res.Note != want {
+				t.Errorf("note = %q, want %q", res.Note, want)
+			}
+		})
+	}
+}
+
+// One job's log that cannot be fetched counts like the archive: an error for a caller
+// that asked for the logs, and next to a result for one that can use the rest.
+func TestCollectJobLogRequestFails(t *testing.T) {
+	down := &core.TransientError{Err: core.APIf("502")}
+	f := fakeGH{
+		run:        model.Run{ID: 1, Conclusion: "failure"},
+		failedJobs: []gh.FailedJob{{ID: 8, Name: "lint"}, {ID: 9, Name: "build"}},
+		archive:    fakeArchive{jobLogs: map[string]string{"build": "##[error]boom"}},
+		byIDErr:    down,
+	}
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+	if res != nil || !errors.Is(err, down) {
+		t.Fatalf("got (%+v, %v), want only the error", res, err)
+	}
+
+	res, err = collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), true)
+	if res == nil || !errors.Is(err, down) {
+		t.Fatalf("got (%+v, %v), want a result and the error", res, err)
+	}
+	if want := `job "lint": no log excerpts: 502`; res.Note != want {
+		t.Errorf("note = %q, want %q", res.Note, want)
+	}
+	if got := excerptLines(res.Jobs[1].FailedSteps[0].Excerpts); !slices.Equal(got, []string{"##[error]boom"}) {
+		t.Errorf("lines of the other job = %q, want its log", got)
 	}
 }
 
@@ -223,6 +300,14 @@ func TestCollectCancelledCtxSurfaces(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
+}
+
+func excerptLines(exs []model.Excerpt) []string {
+	var lines []string
+	for _, e := range exs {
+		lines = append(lines, e.Lines...)
+	}
+	return lines
 }
 
 func excerptsContain(exs []model.Excerpt, substr string) bool {

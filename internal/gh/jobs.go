@@ -33,6 +33,9 @@ type FailedJob struct {
 	HTMLURL     string
 	Annotations []model.Annotation
 	Steps       []FailedStep
+	// SharesLogName is set when another job of the run has the same name in the log
+	// archive, so that the name does not tell whose file it is.
+	SharesLogName bool
 }
 
 type FailedStep struct {
@@ -102,12 +105,17 @@ func (c *Client) FailedJobs(ctx context.Context, runID int64) ([]FailedJob, erro
 		return nil, err
 	}
 
+	sameLogName := map[string]int{}
+	for _, j := range jobs {
+		sameLogName[logName(j.Name)]++
+	}
 	var failed []FailedJob
 	for _, j := range jobs {
 		if j.Conclusion != "failure" {
 			continue
 		}
-		fj := FailedJob{ID: j.ID, Name: j.Name, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL}
+		fj := FailedJob{ID: j.ID, Name: j.Name, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL,
+			SharesLogName: sameLogName[logName(j.Name)] > 1}
 		for _, s := range j.Steps {
 			if s.Conclusion == "failure" {
 				fj.Steps = append(fj.Steps, FailedStep{Number: s.Number, Name: s.Name})

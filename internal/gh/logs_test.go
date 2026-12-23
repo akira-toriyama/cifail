@@ -3,6 +3,11 @@ package gh
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/akira-toriyama/cifail/internal/core"
@@ -27,53 +32,94 @@ func zipArchive(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-// The archive has the sanitized job name in its paths, and callers have the display
-// name.
-func TestLogArchiveResolvesByDisplayName(t *testing.T) {
-	const job = "test (ubuntu-latest, 20)"
-	a, err := parseLogZip(zipArchive(t, map[string]string{
-		"1_test (ubuntu-latest, 20).txt":            "whole job log",
-		"test (ubuntu-latest, 20)/2_Set up job.txt": "set up job log",
-		"test (ubuntu-latest, 20)/6_go test.txt":    "go test log",
-		"test (ubuntu-latest, 20)/system.txt":       "runner diagnostics", // ignored: no step number
-	}))
-	if err != nil {
-		t.Fatalf("parseLogZip: %v", err)
-	}
-
-	if got, ok := a.JobLog(job); !ok || got != "whole job log" {
-		t.Errorf("JobLog(%q) = (%q, %v), want the whole job log", job, got, ok)
-	}
-	if got, ok := a.StepLog(job, 6); !ok || got != "go test log" {
-		t.Errorf("StepLog(%q, 6) = (%q, %v), want the go test step log", job, got, ok)
-	}
-	if got, ok := a.StepLog(job, 2); !ok || got != "set up job log" {
-		t.Errorf("StepLog(%q, 2) = (%q, %v), want the set-up-job step log", job, got, ok)
-	}
-	// system.txt is runner diagnostics and must not replace the job log.
-	if _, ok := a.JobLog("nonexistent"); ok {
-		t.Error("JobLog(nonexistent) = ok, want miss")
-	}
-	if _, ok := a.StepLog(job, 999); ok {
-		t.Error("StepLog step 999 = ok, want miss")
+// The entry names are GitHub's own, from the archives of these runs on 2026-12-23: cifail
+// 50743404318, home-assistant/core 51246620586, eslint/eslint 51247674763 and
+// 51247673998, babel/babel 51205883320, projects 47935166630.
+func TestLogArchiveFindsAJobByItsDisplayName(t *testing.T) {
+	for job, file := range map[string]string{
+		"sync / sync":                            "sync _ sync",
+		"Run postgres:12.22 tests Python 3.14":   "Run postgres12.22 tests Python 3.14",
+		"Test (macOS-latest, lts/*)":             "Test (macOS-latest, lts_)",
+		"Are the types wrong? (eslint, .)":       "Are the types wrong (eslint, .)",
+		"Test on Node.js >=27.0.0-alpha <27.0.0": "Test on Node.js =27.0.0-alpha 27.0.0",
+		"remind (PROJECTS_REPO_READ_PAT, akira-toriyama/projects, e-j6a8, upstream-watch の repo watch st...": "remind (PROJECTS_REPO_READ_PAT, akira-toriyama_projects, e-j6a8, upstream-watch の repo watch st...",
+	} {
+		t.Run(job, func(t *testing.T) {
+			a, err := parseLogZip(zipArchive(t, map[string]string{
+				"0_" + file + ".txt":       "whole job log",
+				file + "/1_Set up job.txt": "set up job log",
+				file + "/6_go test.txt":    "go test log",
+				file + "/system.txt":       "runner diagnostics",
+			}))
+			if err != nil {
+				t.Fatalf("parseLogZip: %v", err)
+			}
+			if got, ok := a.JobLog(job); !ok || got != "whole job log" {
+				t.Errorf("JobLog = (%q, %v), want the whole job log", got, ok)
+			}
+			if got, ok := a.StepLog(job, 6); !ok || got != "go test log" {
+				t.Errorf("StepLog(6) = (%q, %v), want the go test step log", got, ok)
+			}
+			if got, ok := a.StepLog(job, 1); !ok || got != "set up job log" {
+				t.Errorf("StepLog(1) = (%q, %v), want the set-up-job step log", got, ok)
+			}
+			if _, ok := a.StepLog(job, 999); ok {
+				t.Error("StepLog(999) = ok, want miss")
+			}
+		})
 	}
 }
 
-func TestNormalize(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"build", "build"},
-		{"go test", "gotest"},
-		{"test (ubuntu-latest, 20)", "testubuntulatest20"},
-		{"Build-X", "buildx"},
-	}
-	for _, c := range cases {
-		if got := normalize(c.in); got != c.want {
-			t.Errorf("normalize(%q) = %q, want %q", c.in, got, c.want)
+func TestLogArchiveNeverGivesAnotherJobsLog(t *testing.T) {
+	long := strings.Repeat("a", 90)
+	for _, tc := range []struct{ inArchive, asked string }{
+		{"テスト", "ビルド"},
+		{"test (11, 1)", "test (1, 11)"},
+		{"test (ubuntu, 2.0)", "test (ubuntu, 20)"},
+		{"Build", "build"},
+		{long, long + "b"},
+	} {
+		a, err := parseLogZip(zipArchive(t, map[string]string{
+			"0_" + tc.inArchive + ".txt":    "log",
+			tc.inArchive + "/3_go test.txt": "step log",
+		}))
+		if err != nil {
+			t.Fatalf("parseLogZip: %v", err)
+		}
+		if got, ok := a.JobLog(tc.asked); ok {
+			t.Errorf("JobLog(%q) = %q, the log of %q", tc.asked, got, tc.inArchive)
+		}
+		if got, ok := a.StepLog(tc.asked, 3); ok {
+			t.Errorf("StepLog(%q, 3) = %q, the log of %q", tc.asked, got, tc.inArchive)
 		}
 	}
-	// A known limit: these two matrix legs share one slot in the archive.
-	if normalize("test (ubuntu, 2.0)") != normalize("test (ubuntu, 20)") {
-		t.Error("expected the known normalize collision between '2.0' and '20' matrix names")
+}
+
+func TestJobLogByID(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		ok, err bool
+	}{
+		{http.StatusOK, true, false},
+		{http.StatusNotFound, false, false},
+		{http.StatusGone, false, false},
+		{http.StatusBadGateway, false, true},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/actions/jobs/7/logs") {
+					t.Errorf("path = %q, want .../actions/jobs/7/logs", r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, "the log")
+			}))
+			defer srv.Close()
+
+			log, ok, err := testClient(srv).JobLogByID(context.Background(), 7)
+			if ok != tc.ok || (err != nil) != tc.err || (ok && log != "the log") {
+				t.Errorf("JobLogByID = (%q, %v, %v)", log, ok, err)
+			}
+		})
 	}
 }
 
