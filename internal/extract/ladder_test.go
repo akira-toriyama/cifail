@@ -1,6 +1,10 @@
 package extract
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestSeverity_ranksBySeverity(t *testing.T) {
 	panicLine := "panic: runtime error: invalid memory address"
@@ -55,6 +59,44 @@ func TestSeverity_ignoresBenignLines(t *testing.T) {
 	for _, line := range benign {
 		if Severity(line) != 0 {
 			t.Errorf("expected zero severity for benign line %q, got %d", line, Severity(line))
+		}
+	}
+}
+
+// Each line has to rank like the plain word it holds. rustc colors `error` this way,
+// and the runner keeps the bytes.
+var decoratedErrors = []struct{ line, plain string }{
+	{"TypeError: x is not a function", "error: x"},
+	{"AssertionError: 1 != 2", "error: x"},
+	{"ValueError: invalid literal for int()", "error: x"},
+	{"java.lang.NullPointerException: boom", "exception: x"},
+	{"npm ERR! code ELIFECYCLE", "error: x"},
+	{"\x1b[0m\x1b[1m\x1b[38;5;9merror[E0308]\x1b[0m\x1b[1m: mismatched types\x1b[0m", "error[E0308]: mismatched types"},
+	{"\x1b[31mFAIL\x1b[0m src/a.test.ts", "FAIL src/a.test.ts"},
+	{"--- \x1b[31mFAIL\x1b[0m: TestBudget (0.00s)", "--- FAIL: TestBudget (0.00s)"},
+	{"\x1b[31mpanic\x1b[0m: boom", "panic: boom"},
+}
+
+func TestSeverity_decoratedErrorRanksLikeThePlainWord(t *testing.T) {
+	for _, tc := range decoratedErrors {
+		want := Severity(tc.plain)
+		if want == 0 {
+			t.Fatalf("%q ranks 0, so it proves nothing", tc.plain)
+		}
+		if got := Severity(tc.line); got != want {
+			t.Errorf("Severity(%q) = %d, want %d as for %q", tc.line, got, want, tc.plain)
+		}
+	}
+}
+
+func TestExtractStep_keepsDecoratedErrorMidLog(t *testing.T) {
+	for _, tc := range decoratedErrors {
+		log := slices.Repeat([]string{"filler line of output"}, 1001)
+		log[500] = tc.line
+		out := ExtractStep(StepInput{Log: strings.Join(log, "\n")}, 1024, Default())
+		// The exact line: the colors are stripped to rank it, not to print it.
+		if !slices.Contains(linesOf(out), tc.line) {
+			t.Errorf("the excerpt lost %q", tc.line)
 		}
 	}
 }
