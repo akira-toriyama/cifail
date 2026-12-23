@@ -14,22 +14,23 @@ import (
 	"github.com/akira-toriyama/cifail/internal/core"
 )
 
-// The run log archive lays logs out as, per observation and cli/cli's source:
-//   - "<ordinal>_<jobName>.txt"          — the whole job log (always present)
-//   - "<jobName>/<stepNumber>_<step>.txt" — one file per step (not always present)
+// The run log archive lays logs out as follows (measured 2026-12-23 on 146 archives):
+//   - "<ordinal>_<jobName>.txt"          — the whole job log
+//   - "<jobName>/<stepNumber>_<step>.txt" — one file per step, only in the first hour
+//     or so after the job
 //   - "<jobName>/system.txt"             — runner diagnostics (ignored)
 //
-// Job/step names are sanitized in paths (separators swapped), so cifail matches
-// on a normalized key (lowercased, alphanumerics only) rather than exact names.
+// After a rerun it has no file of a job that ran only in an earlier attempt, although
+// the jobs of the run still list that job.
 var (
 	jobLogRe  = regexp.MustCompile(`^\d+_(.+)\.txt$`)
 	stepLogRe = regexp.MustCompile(`^([^/]+)/(\d+)_(.+)\.txt$`)
-	nonAlnum  = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
+// LogArchive is keyed by the job name as the archive spells it (logName).
 type LogArchive struct {
-	jobLogs  map[string]string         // normJob -> whole job log
-	stepLogs map[string]map[int]string // normJob -> stepNumber -> step log
+	jobLogs  map[string]string
+	stepLogs map[string]map[int]string // by step number
 }
 
 func (c *Client) FetchLogs(ctx context.Context, runID int64) (*LogArchive, error) {
@@ -41,6 +42,19 @@ func (c *Client) FetchLogs(ctx context.Context, runID int64) (*LogArchive, error
 		return nil, err
 	}
 	return parseLogZip(b)
+}
+
+// JobLogByID fetches the whole log of one job without the archive. ok is false when
+// GitHub has no log of the job.
+func (c *Client) JobLogByID(ctx context.Context, jobID int64) (log string, ok bool, err error) {
+	status, b, err := c.getRaw(ctx, c.repoPath(fmt.Sprintf("/actions/jobs/%d/logs", jobID)))
+	if status == http.StatusNotFound || status == http.StatusGone {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(b), true, nil
 }
 
 func parseLogZip(b []byte) (*LogArchive, error) {
@@ -66,11 +80,10 @@ func parseLogZip(b []byte) (*LogArchive, error) {
 			if readErr != nil {
 				return nil, readErr
 			}
-			key := normalize(m[1])
-			if a.stepLogs[key] == nil {
-				a.stepLogs[key] = map[int]string{}
+			if a.stepLogs[m[1]] == nil {
+				a.stepLogs[m[1]] = map[int]string{}
 			}
-			a.stepLogs[key][num] = content
+			a.stepLogs[m[1]][num] = content
 			continue
 		}
 		if m := jobLogRe.FindStringSubmatch(name); m != nil {
@@ -78,23 +91,19 @@ func parseLogZip(b []byte) (*LogArchive, error) {
 			if readErr != nil {
 				return nil, readErr
 			}
-			a.jobLogs[normalize(m[1])] = content
+			a.jobLogs[m[1]] = content
 		}
 	}
 	return a, nil
 }
 
 func (a *LogArchive) StepLog(jobName string, stepNumber int) (string, bool) {
-	steps, ok := a.stepLogs[normalize(jobName)]
-	if !ok {
-		return "", false
-	}
-	s, ok := steps[stepNumber]
+	s, ok := a.stepLogs[logName(jobName)][stepNumber]
 	return s, ok
 }
 
 func (a *LogArchive) JobLog(jobName string) (string, bool) {
-	s, ok := a.jobLogs[normalize(jobName)]
+	s, ok := a.jobLogs[logName(jobName)]
 	return s, ok
 }
 
@@ -111,8 +120,11 @@ func readZipFile(f *zip.File) (string, error) {
 	return string(b), nil
 }
 
-// normalize survives the changes GitHub makes to a name in a path. Two names that
-// differ only in punctuation get the same key.
-func normalize(s string) string {
-	return nonAlnum.ReplaceAllString(strings.ToLower(s), "")
-}
+// logName is a job's name as the log archive spells it. Measured 2026-12-23 on 590 jobs:
+// "/" becomes "_", ":", "*", "?", "<" and ">" are dropped, and a name of 98 characters
+// stays whole. cli/cli's getJobNameForLogFilename, which drops "/" and cuts at 90, does
+// not match these archives. Where this rule is wrong the job has no file, and the caller
+// asks for its log by id; a looser match would find another job's file.
+func logName(jobName string) string { return logNameReplacer.Replace(jobName) }
+
+var logNameReplacer = strings.NewReplacer("/", "_", ":", "", "*", "", "?", "", "<", "", ">", "")

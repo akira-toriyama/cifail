@@ -10,10 +10,11 @@ cifail は小さな Go の CLI で、GitHub Actions の run の **失敗した**
 cmd/cifail            → os.Exit(cli.Execute())
 internal/cli          → cobra adapter: flags, exit-code contract, JSON output,
                         and the text form of wait's verdict (waittext.go)
-internal/collect      → orchestrates gh → extract → model.Result
+internal/collect      → orchestrates gh → extract → model.Result; cuts a failed
+                        step out of the job log (steplog.go)
 internal/gh           → GitHub REST (reuses `gh auth token`); resolve run, jobs,
-                        annotations, log archive, runs-for-sha, all-jobs/attempt-
-                        jobs/branch-runs (for `flake`). IO lives here and ONLY here.
+                        annotations, log archive, job log, runs-for-sha, all-jobs/
+                        attempt-jobs/branch-runs (for `flake`). IO lives here and ONLY here.
 internal/wait         → PURE poll/aggregate/exit logic for the `wait` subcommand;
                         a gh Poller + a Clock are injected (no IO here). The
                         Poller owns the target — every run of a commit, or the
@@ -57,9 +58,11 @@ GitHub の rate limit は、`wait` では exit `3` にならない。`internal/g
 続けるかどうかは `internal/wait` が持つ。
 
 赤い run の log だけが取れないときは、exit `3` ではなく `1` にする。赤いことは、log を取る前に分かっているからである。
-`collect.CollectPartial` が、抜粋の無い Result と error を並べて返し、`wait` は、その error が `core.TransientError` なら
-聞き直し、ほかの error か上限の後なら、その Result で verdict を作る。素の `cifail` は `collect.Collect` を使い、exit `3` の
-ままにする。log を出すことだけが仕事なので、空の抜粋を exit `0` で返さない。
+`collect.CollectPartial` が、取れなかった log の抜粋だけが無い Result と error を並べて返し、`wait` は、その error が
+`core.TransientError` なら聞き直し、ほかの error か上限の後なら、その Result で verdict を作る。素の `cifail` は
+`collect.Collect` を使い、exit `3` のままにする。log を出すことだけが仕事なので、log の取得に失敗したときの空の抜粋を
+exit `0` で返さない。GitHub に log が無い job（archive に無く、id でも 404 か 410）は、取得の失敗ではない。抜粋を空に
+して exit `0` で返し、`note` に job の名前を書く。
 
 `wait` は、run の一覧だけを信じて待ちを終えることはしない。`head_sha` で絞った一覧は、その commit の queued の run を
 落とすことがあり（1 回測定: chord の pull request 245、2026-12-07）、それが緑と読まれた。一覧の run がすべて完了すると、
