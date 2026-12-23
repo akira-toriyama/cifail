@@ -56,8 +56,8 @@ func (i Info) String() string {
 }
 
 func short(sha string) string {
-	if len(sha) > 7 {
-		return sha[:7]
+	if len(sha) > 8 {
+		return sha[:8]
 	}
 	return sha
 }
