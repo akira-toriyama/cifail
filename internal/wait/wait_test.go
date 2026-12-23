@@ -793,3 +793,40 @@ func TestRedRunWithoutItsLog(t *testing.T) {
 		})
 	}
 }
+
+// The run list fails after the log did, so no later poll gets as far as the log.
+func TestAnOutageDoesNotHideAKnownRed(t *testing.T) {
+	limit := &core.RateLimitError{Err: core.APIf("rate limit"), ResetAt: epoch.Add(time.Hour)}
+	red := []RunState{completed(1, "ci", "failure")}
+	for _, tc := range []struct {
+		name       string
+		runs       [][]RunState
+		script     []error
+		maxBlock   time.Duration
+		conclusion string
+	}{
+		{"the limit of failed polls", [][]RunState{red}, []error{nil, errBadGateway}, time.Hour, "failure"},
+		{"the call's ceiling", [][]RunState{red}, []error{nil, errBadGateway}, 15 * time.Second, "failure"},
+		{"a rate limit past the ceiling", [][]RunState{red}, []error{nil, limit}, 15 * time.Second, "failure"},
+		{"a rerun since then", [][]RunState{red, {running(1, "ci")}}, []error{nil, nil, errBadGateway}, 25 * time.Second, "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs}, script: tc.script}
+			o := opts()
+			o.MaxBlock = tc.maxBlock
+			v, err := Run(context.Background(), &loglessOutage{p}, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion {
+				t.Errorf("got %+v, want %s", v, tc.conclusion)
+			}
+		})
+	}
+}
+
+type loglessOutage struct{ *scriptedPoller }
+
+func (*loglessOutage) Excerpts(context.Context, int64) (*model.Result, error) {
+	return &model.Result{Note: "no log excerpts"}, errBadGateway
+}

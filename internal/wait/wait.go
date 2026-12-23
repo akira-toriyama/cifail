@@ -99,14 +99,15 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 		case !limited:
 			return model.Verdict{}, err
 		}
-		now := clk.Now()
-		// A verdict next to an error lacks the log of a red run. It is worth another
-		// poll, but not worth ending the call without the verdict.
-		stop := st.failedPolls > MaxFailedPolls
-		if v != nil && (err == nil || stop || now.Sub(callStart) >= o.MaxBlock) {
+		if v != nil {
 			return *v, nil
 		}
-		if stop {
+		now := clk.Now()
+		giveUp, ceiling := st.failedPolls > MaxFailedPolls, now.Sub(callStart) >= o.MaxBlock
+		if st.logless != nil && (giveUp || ceiling) {
+			return *st.logless, nil
+		}
+		if giveUp {
 			return model.Verdict{}, err
 		}
 		// The deadline measures how long the still-unfinished runs have been
@@ -117,7 +118,7 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 		if !unfinishedSince.IsZero() && now.Sub(unfinishedSince) >= o.Timeout {
 			return st.pending("timed_out", clk, err), nil
 		}
-		if now.Sub(callStart) >= o.MaxBlock {
+		if ceiling {
 			return st.pending("pending", clk, err), nil
 		}
 		d := o.Interval
@@ -150,10 +151,14 @@ type state struct {
 	runs        []RunState
 	seenRuns    bool
 	failedPolls int // transient failures since the last poll that succeeded
+	// logless is the verdict of a commit that is known to be red and whose log is
+	// still worth asking for. When the polls after it fail too, the wait ends with
+	// this verdict and not with their error.
+	logless *model.Verdict
 }
 
 // poll asks once. It returns the verdict when the wait is over, and nil when the
-// runs have not finished. A verdict next to an error lacks the log of a red run.
+// runs have not finished.
 func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.Time, o Options) (*model.Verdict, error) {
 	if st.sha == "" {
 		sha, err := p.Target(ctx)
@@ -191,9 +196,17 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 	}
 	st.seenRuns = true
 	if !allCompleted(runs) {
+		st.logless = nil // a rerun, or a run that began after the red one
 		return nil, nil
 	}
-	return terminalVerdict(ctx, p, st.sha, runs, elapsedS(clk, earliestStart(runs)))
+	v, err := terminalVerdict(ctx, p, st.sha, runs, elapsedS(clk, earliestStart(runs)))
+	if err != nil {
+		if v != nil {
+			st.logless = v
+		}
+		return nil, err
+	}
+	return v, nil
 }
 
 // pending is the verdict of a wait that ends before its runs are known to have
