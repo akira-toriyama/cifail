@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/akira-toriyama/cifail/internal/core"
 	"github.com/akira-toriyama/cifail/internal/extract"
 	"github.com/akira-toriyama/cifail/internal/gh"
 	"github.com/akira-toriyama/cifail/internal/model"
@@ -32,6 +33,7 @@ type fakeGH struct {
 	failedJobs []gh.FailedJob
 	allJobs    []gh.JobResult
 	archive    logArchive
+	logErr     error
 	anns       map[int64][]model.Annotation
 }
 
@@ -42,7 +44,7 @@ func (f fakeGH) FailedJobs(context.Context, int64) ([]gh.FailedJob, error) {
 func (f fakeGH) AllJobs(context.Context, int64) ([]gh.JobResult, error) {
 	return f.allJobs, nil
 }
-func (f fakeGH) FetchLogs(context.Context, int64) (logArchive, error) { return f.archive, nil }
+func (f fakeGH) FetchLogs(context.Context, int64) (logArchive, error) { return f.archive, f.logErr }
 func (f fakeGH) Annotations(_ context.Context, jobID int64) []model.Annotation {
 	return f.anns[jobID]
 }
@@ -53,7 +55,7 @@ func TestCollectJobWithNoStepsUsesJobLog(t *testing.T) {
 		failedJobs: []gh.FailedJob{{ID: 9, Name: "build", Conclusion: "failure"}},
 		archive:    fakeArchive{jobLogs: map[string]string{"build": "##[error]boom"}},
 	}
-	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 	if err != nil {
 		t.Fatalf("collectFrom: %v", err)
 	}
@@ -74,7 +76,7 @@ func TestCollectMissingStepFileAttachesJobLogToLastStep(t *testing.T) {
 		}}},
 		archive: fakeArchive{jobLogs: map[string]string{"build": "prep\n##[error]exit code 1\ndone"}},
 	}
-	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 	if err != nil {
 		t.Fatalf("collectFrom: %v", err)
 	}
@@ -127,7 +129,7 @@ func TestCollectNoFailingJobNote(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure"}, allJobs: tc.jobs, anns: tc.anns}
-			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
+			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 			if err != nil {
 				t.Fatalf("collectFrom: %v", err)
 			}
@@ -141,7 +143,7 @@ func TestCollectNoFailingJobNote(t *testing.T) {
 // Jobs must be [] and not null, so that a caller can iterate over it.
 func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 	f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure", HTMLURL: "u"}}
-	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default())
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 	if err != nil {
 		t.Fatalf("collectFrom: %v", err)
 	}
@@ -156,6 +158,59 @@ func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 	}
 }
 
+// A caller that asked for the logs gets the error alone; one that can use the rest of
+// the run gets both.
+func TestCollectWithoutLogs(t *testing.T) {
+	gone := core.APIf("the logs\nare gone")
+	f := fakeGH{
+		run: model.Run{ID: 1, Conclusion: "failure"},
+		failedJobs: []gh.FailedJob{
+			{ID: 8, Name: "build", Conclusion: "failure", Steps: []gh.FailedStep{{Number: 3, Name: "compile"}, {Number: 5, Name: "test"}}},
+			{ID: 9, Name: "deploy", Conclusion: "failure"},
+		},
+		logErr: gone,
+		anns:   map[int64][]model.Annotation{8: {{Level: "failure", Message: "exit code 1"}}},
+	}
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+	if res != nil || !errors.Is(err, gone) {
+		t.Fatalf("got (%+v, %v), want only the error", res, err)
+	}
+
+	res, err = collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), true)
+	if res == nil || !errors.Is(err, gone) {
+		t.Fatalf("got (%+v, %v), want a result and the error", res, err)
+	}
+	if res.Note != "no log excerpts: the logs are gone" {
+		t.Errorf("note = %q", res.Note)
+	}
+	if len(res.Jobs) != 2 || len(res.Jobs[0].FailedSteps) != 2 || len(res.Jobs[1].FailedSteps) != 1 {
+		t.Fatalf("jobs = %+v, want both failed jobs with their steps", res.Jobs)
+	}
+	if got := res.Jobs[0].FailedSteps[0].Annotations; len(got) != 1 {
+		t.Errorf("annotations = %+v, want the job's own", got)
+	}
+	for _, j := range res.Jobs {
+		for _, s := range j.FailedSteps {
+			if s.Excerpts == nil || len(s.Excerpts) != 0 {
+				t.Errorf("%s step %d: excerpts = %#v, want [] and not null", j.Name, s.Number, s.Excerpts)
+			}
+		}
+	}
+}
+
+func TestCollectRateLimitedLogsGiveNoPartialResult(t *testing.T) {
+	f := fakeGH{
+		run:        model.Run{ID: 1, Conclusion: "failure"},
+		failedJobs: []gh.FailedJob{{ID: 9, Name: "build", Conclusion: "failure"}},
+		logErr:     &core.RateLimitError{Err: core.APIf("rate limit")},
+	}
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), true)
+	var limit *core.RateLimitError
+	if res != nil || !errors.As(err, &limit) {
+		t.Fatalf("got (%+v, %v), want only the rate limit", res, err)
+	}
+}
+
 func TestCollectCancelledCtxSurfaces(t *testing.T) {
 	f := fakeGH{
 		run:        model.Run{ID: 1, Conclusion: "failure"},
@@ -164,7 +219,7 @@ func TestCollectCancelledCtxSurfaces(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := collectFrom(ctx, f, gh.Target{RunID: 1}, extract.Default())
+	_, err := collectFrom(ctx, f, gh.Target{RunID: 1}, extract.Default(), false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}

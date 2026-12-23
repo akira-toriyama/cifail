@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,7 +33,10 @@ type LogArchive struct {
 }
 
 func (c *Client) FetchLogs(ctx context.Context, runID int64) (*LogArchive, error) {
-	b, err := c.getRaw(ctx, c.repoPath(fmt.Sprintf("/actions/runs/%d/logs", runID)))
+	status, b, err := c.getRaw(ctx, c.repoPath(fmt.Sprintf("/actions/runs/%d/logs", runID)))
+	if status == http.StatusGone {
+		return nil, core.APIf("GitHub no longer has the logs of run %d (410 Gone)", runID)
+	}
 	if err != nil {
 		return nil, err
 	}

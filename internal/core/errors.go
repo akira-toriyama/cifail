@@ -41,8 +41,8 @@ type Error struct {
 func (e *Error) Error() string { return e.Msg }
 
 // RateLimitError is a request GitHub refused because the account's REST quota is
-// used up. It is typed, unlike the other API errors, because `wait` sleeps until
-// ResetAt instead of failing. Every other command exits on the wrapped Error.
+// used up. It is typed because `wait` sleeps until ResetAt instead of failing. Every
+// other command exits on the wrapped Error.
 type RateLimitError struct {
 	Err     *Error
 	ResetAt time.Time
@@ -50,6 +50,14 @@ type RateLimitError struct {
 
 func (e *RateLimitError) Error() string { return e.Err.Error() }
 func (e *RateLimitError) Unwrap() error { return e.Err }
+
+// TransientError is a request that failed in a way that can pass by itself: GitHub
+// answered 5xx, or the connection failed or timed out. It is typed because `wait`
+// asks again at its next poll. Every other command exits on the wrapped Error.
+type TransientError struct{ Err *Error }
+
+func (e *TransientError) Error() string { return e.Err.Error() }
+func (e *TransientError) Unwrap() error { return e.Err }
 
 func Usagef(format string, a ...any) *Error {
 	return &Error{Code: CodeUsage, Msg: fmt.Sprintf(format, a...)}

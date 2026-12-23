@@ -52,6 +52,15 @@ GitHub の rate limit は、`wait` では exit `3` にならない。`internal/g
 解決するのは、このためである。`--pr` と短い `--sha` も request を使うので、loop の前に出した request は失敗する
 ことになる。
 
+5xx、接続の失敗、timeout も、`wait` では 1 回で exit `3` にならない。`internal/gh` がそれを `core.TransientError` として
+返し、`wait.Run` が次の poll で聞き直す。続けて `wait.MaxFailedPolls` 回を超えたら exit `3`。判定は `internal/gh`、
+続けるかどうかは `internal/wait` が持つ。
+
+赤い run の log だけが取れないときは、exit `3` ではなく `1` にする。赤いことは、log を取る前に分かっているからである。
+`collect.CollectPartial` が、抜粋の無い Result と error を並べて返し、`wait` は、その error が `core.TransientError` なら
+聞き直し、ほかの error か上限の後なら、その Result で verdict を作る。素の `cifail` は `collect.Collect` を使い、exit `3` の
+ままにする。log を出すことだけが仕事なので、空の抜粋を exit `0` で返さない。
+
 `wait` は、run の一覧だけを信じて待ちを終えることはしない。`head_sha` で絞った一覧は、その commit の queued の run を
 落とすことがあり（1 回測定: chord の pull request 245、2026-12-07）、それが緑と読まれた。一覧の run がすべて完了すると、
 `wait.Run` は、その commit の GitHub Actions の check suite を Poller に尋ね、一覧に run の無い suite を、終わって

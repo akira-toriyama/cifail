@@ -670,3 +670,163 @@ func TestRateLimitOutlastsTheCall(t *testing.T) {
 		})
 	}
 }
+
+// scriptedPoller fails its polls by a script: each entry is the error of one Runs
+// call (nil answers with runs), and the last entry repeats.
+type scriptedPoller struct {
+	*fakePoller
+	script []error
+	calls  int
+}
+
+func (p *scriptedPoller) Runs(ctx context.Context) ([]RunState, error) {
+	err := p.script[min(p.calls, len(p.script)-1)]
+	p.calls++
+	if err != nil {
+		return nil, err
+	}
+	return p.fakePoller.Runs(ctx)
+}
+
+func errsN(err error, n int) []error {
+	out := make([]error, n)
+	for i := range out {
+		out[i] = err
+	}
+	return out
+}
+
+var errBadGateway = &core.TransientError{Err: core.APIf("502 Bad Gateway")}
+
+func TestTransientFailuresInARowEndTheWait(t *testing.T) {
+	p := &scriptedPoller{fakePoller: &fakePoller{}, script: []error{errBadGateway}}
+	_, err := Run(context.Background(), p, newClock(), opts())
+	if core.ExitCode(err) != int(core.CodeAPI) {
+		t.Fatalf("err = %v, want the API error", err)
+	}
+	if want := MaxFailedPolls + 1; p.calls != want {
+		t.Errorf("polled %d times, want %d", p.calls, want)
+	}
+}
+
+func TestASuccessfulPollRestartsTheFailureCount(t *testing.T) {
+	script := append(errsN(errBadGateway, MaxFailedPolls), nil)
+	script = append(script, errsN(errBadGateway, MaxFailedPolls)...)
+	p := &scriptedPoller{
+		fakePoller: &fakePoller{polls: [][]RunState{{running(1, "ci")}, {completed(1, "ci", "success")}}},
+		script:     append(script, nil),
+	}
+	v, err := Run(context.Background(), p, newClock(), opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "success" {
+		t.Errorf("got %+v, want success", v)
+	}
+}
+
+func TestPendingAfterAFailedPollSaysSo(t *testing.T) {
+	o := opts()
+	o.MaxBlock = 15 * time.Second
+	p := &scriptedPoller{fakePoller: &fakePoller{polls: [][]RunState{{running(1, "ci")}}},
+		script: []error{nil, errBadGateway}}
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" || len(v.Runs) != 1 || !strings.Contains(v.Note, "502 Bad Gateway") {
+		t.Errorf("got %+v, want pending with the run last seen and the failure in the note", v)
+	}
+}
+
+// logless answers Excerpts with a result and an error side by side until fixed.
+type logless struct {
+	*fakePoller
+	clk   *fakeClock
+	err   error
+	fixed time.Time
+	calls int
+}
+
+func (p *logless) Excerpts(context.Context, int64) (*model.Result, error) {
+	p.calls++
+	res := &model.Result{Jobs: []model.Job{{ID: 9, Name: "build"}}}
+	if p.fixed.IsZero() || p.clk.Now().Before(p.fixed) {
+		res.Note = "no log excerpts"
+		return res, p.err
+	}
+	return res, nil
+}
+
+func TestRedRunWithoutItsLog(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		fixed    time.Duration // after the call started; 0 = never
+		maxBlock time.Duration
+		calls    int
+		note     string
+	}{
+		{"a log that is gone is not asked for again", core.APIf("410 Gone"), 0, time.Hour, 1, "ci: no log excerpts"},
+		{"a log that fails once is asked for again", errBadGateway, 5 * time.Second, time.Hour, 2, ""},
+		{"a log that keeps failing leaves the run red", errBadGateway, 0, time.Hour, MaxFailedPolls + 1, "ci: no log excerpts"},
+		{"the call's ceiling does not hide a known red", errBadGateway, 0, 15 * time.Second, 3, "ci: no log excerpts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newClock()
+			p := &logless{fakePoller: &fakePoller{polls: [][]RunState{{completed(1, "ci", "failure")}}}, clk: clk, err: tc.err}
+			if tc.fixed > 0 {
+				p.fixed = epoch.Add(tc.fixed)
+			}
+			o := opts()
+			o.MaxBlock = tc.maxBlock
+			v, err := Run(context.Background(), p, clk, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != "failure" || ExitCode(v) != core.Code(1) || len(v.Runs[0].Jobs) != 1 {
+				t.Errorf("got %+v, want a failure with its job", v)
+			}
+			if v.Note != tc.note || p.calls != tc.calls {
+				t.Errorf("note = %q after %d tries, want %q after %d", v.Note, p.calls, tc.note, tc.calls)
+			}
+		})
+	}
+}
+
+// The run list fails after the log did, so no later poll gets as far as the log.
+func TestAnOutageDoesNotHideAKnownRed(t *testing.T) {
+	limit := &core.RateLimitError{Err: core.APIf("rate limit"), ResetAt: epoch.Add(time.Hour)}
+	red := []RunState{completed(1, "ci", "failure")}
+	for _, tc := range []struct {
+		name       string
+		runs       [][]RunState
+		script     []error
+		maxBlock   time.Duration
+		conclusion string
+	}{
+		{"the limit of failed polls", [][]RunState{red}, []error{nil, errBadGateway}, time.Hour, "failure"},
+		{"the call's ceiling", [][]RunState{red}, []error{nil, errBadGateway}, 15 * time.Second, "failure"},
+		{"a rate limit past the ceiling", [][]RunState{red}, []error{nil, limit}, 15 * time.Second, "failure"},
+		{"a rerun since then", [][]RunState{red, {running(1, "ci")}}, []error{nil, nil, errBadGateway}, 25 * time.Second, "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs}, script: tc.script}
+			o := opts()
+			o.MaxBlock = tc.maxBlock
+			v, err := Run(context.Background(), &loglessOutage{p}, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion {
+				t.Errorf("got %+v, want %s", v, tc.conclusion)
+			}
+		})
+	}
+}
+
+type loglessOutage struct{ *scriptedPoller }
+
+func (*loglessOutage) Excerpts(context.Context, int64) (*model.Result, error) {
+	return &model.Result{Note: "no log excerpts"}, errBadGateway
+}

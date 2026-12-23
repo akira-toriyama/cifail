@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +239,149 @@ func TestRealClockSleepCancels(t *testing.T) {
 	}
 }
 
+// fakeGitHub answers the requests of `wait --run 7 -R o/r`, by the path after
+// /repos/o/r, with the scripted answers in order. The last one repeats.
+type fakeGitHub struct {
+	answers map[string][]answer
+	calls   map[string]int
+}
+
+type answer struct {
+	status int
+	body   string
+}
+
+func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	path := strings.TrimPrefix(r.URL.Path, "/repos/o/r")
+	w := httptest.NewRecorder()
+	if script := f.answers[path]; len(script) > 0 {
+		a := script[min(f.calls[path], len(script)-1)]
+		w.WriteHeader(a.status)
+		_, _ = w.WriteString(a.body)
+	} else {
+		w.WriteHeader(http.StatusNotFound)
+	}
+	f.calls[path]++
+	return w.Result(), nil
+}
+
+const (
+	runPath  = "/actions/runs/7"
+	logsPath = "/actions/runs/7/logs"
+)
+
+func runIs(status, conclusion string) answer {
+	return answer{200, fmt.Sprintf(`{"id":7,"name":"ci","status":%q,"conclusion":%q,"head_sha":"1c27b08e9d"}`, status, conclusion)}
+}
+
+// waitOnRun7 runs the whole command against f: only the network and the `gh` that
+// hands out the token are replaced.
+func waitOnRun7(t *testing.T, f *fakeGitHub) (stdout string, err error) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho token\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	f.calls = map[string]int{}
+	var buf bytes.Buffer
+	oldOut, oldTransport := out, http.DefaultTransport
+	out, http.DefaultTransport = &buf, f
+	t.Cleanup(func() { out, http.DefaultTransport = oldOut, oldTransport })
+
+	withWaitFlags(t)
+	cmd := newWaitCmd()
+	cmd.SetArgs([]string{"-R", "o/r", "--run", "7", "--interval", "1ms"})
+	err = cmd.ExecuteContext(context.Background())
+	return buf.String(), err
+}
+
+func redRun7(logs ...answer) *fakeGitHub {
+	return &fakeGitHub{answers: map[string][]answer{
+		runPath: {runIs("completed", "failure")},
+		runPath + "/jobs": {{200, `{"total_count":1,"jobs":[{"id":9,"name":"build","conclusion":"failure",
+			"steps":[{"number":5,"name":"go test","conclusion":"failure"}]}]}`}},
+		"/check-runs/9/annotations": {{200, `[{"annotation_level":"failure","message":"exit code 1"}]`}},
+		logsPath:                    logs,
+	}}
+}
+
+// The run is known to be red before its log is asked for. An expired log made wait
+// exit 3 with nothing on stdout (furrow run 31606825590, 2026-12-23).
+func TestWaitReportsARedRunWithoutItsLog(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		logs  answer
+		asked int
+		why   string
+	}{
+		{"the log is gone", answer{410, `{"message":"Server Error"}`}, 1,
+			"GitHub no longer has the logs of run 7 (410 Gone)"},
+		{"no access to the log", answer{403, "{\n\"message\": \"Must have admin rights\"}"}, 1,
+			`GitHub denied GET /repos/o/r/actions/runs/7/logs (403) — token may lack access to o/r: { "message": "Must have admin rights"}`},
+		{"the log download keeps failing", answer{502, "<html>\n</html>"}, 6,
+			"GitHub GET /repos/o/r/actions/runs/7/logs failed (502 Bad Gateway)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := redRun7(tc.logs)
+			stdout, err := waitOnRun7(t, f)
+			if code := core.ExitCode(err); code != 1 {
+				t.Errorf("exit = %d (%v), want 1", code, err)
+			}
+			_, blocks, _ := strings.Cut(stdout, "\n")
+			want := "failure: ci\n" +
+				"  job \"build\" step 5 \"go test\"\n" +
+				"    failure: exit code 1\n" +
+				"note: ci: no log excerpts: " + tc.why + "\n"
+			if !strings.HasPrefix(stdout, "failure · 1 run · ") || blocks != want {
+				t.Errorf("stdout:\n%s\nwant a failure of 1 run, then:\n%s", stdout, want)
+			}
+			if got := f.calls[logsPath]; got != tc.asked {
+				t.Errorf("asked for the log %d times, want %d", got, tc.asked)
+			}
+		})
+	}
+}
+
+// One failed request used to end the wait with exit 3, whatever CI did next.
+func TestWaitOutlastsAFailedPoll(t *testing.T) {
+	bad := answer{502, "<html></html>"}
+	f := &fakeGitHub{answers: map[string][]answer{
+		// The first answer resolves the target; the other three are the polls.
+		runPath: {runIs("in_progress", ""), runIs("in_progress", ""), bad, runIs("completed", "success")},
+	}}
+	stdout, err := waitOnRun7(t, f)
+	if err != nil {
+		t.Fatalf("err = %v, want none", err)
+	}
+	if !strings.HasPrefix(stdout, "success · 1 run · ") {
+		t.Errorf("stdout = %q, want a success", stdout)
+	}
+}
+
+func TestWaitGivesUpOnTheAPI(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		asked  int
+	}{
+		{"a 502 that stays ends the wait after the limit", 502, 6},
+		{"a 404 ends it at once", 404, 1},
+		{"a 401 ends it at once", 401, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitHub{answers: map[string][]answer{runPath: {{tc.status, "{}"}}}}
+			stdout, err := waitOnRun7(t, f)
+			if code := core.ExitCode(err); code != int(core.CodeAPI) || stdout != "" {
+				t.Errorf("exit = %d, stdout = %q, want 3 and nothing", code, stdout)
+			}
+			if got := f.calls[runPath]; got != tc.asked {
+				t.Errorf("asked %d times, want %d", got, tc.asked)
+			}
+		})
+	}
+}
+
 func withWaitFlags(t *testing.T) {
 	t.Helper()
 	resetWaitFlags()
@@ -242,6 +389,7 @@ func withWaitFlags(t *testing.T) {
 }
 
 func resetWaitFlags() {
+	waitRepo = ""
 	waitBudget, waitContext = 4096, 3
 	waitTimeout, waitInterval = time.Minute, time.Second
 	waitSHA, waitRun, waitPR = "", 0, 0

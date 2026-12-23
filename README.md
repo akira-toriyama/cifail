@@ -180,6 +180,24 @@ GitHub's reset and polls on. A call that has to return before the reset prints
 the runs as last seen, with a note saying when the quota resets. The other
 commands exit `3`, and the message carries the same time.
 
+A 5xx answer, a lost connection or a timeout does not end the wait either: the
+next poll asks again. `wait` exits `3` only when several polls in a row fail that
+way; `cifail wait --help` gives the number.
+
+A run is known to be red before its log is downloaded, so `wait` reports it as red
+even when the log cannot be fetched. The note says why there are no excerpts:
+
+```console
+$ cifail wait --run 42 -R owner/repo
+failure · 1 run · 312s · 1c27b08
+failure: ci (push) https://github.com/owner/repo/actions/runs/42
+  job "build" step 5 "go test"
+    failure: Process completed with exit code 1.
+note: ci: no log excerpts: GitHub no longer has the logs of run 42 (410 Gone)
+```
+
+A bare `cifail` exits `3` for the same run, because the log is all it was asked for.
+
 The run list GitHub returns for a commit can lag behind the commit's check
 suites: a queued run can be missing from it while every listed run is green. So
 before `wait` reports a list with nothing left to wait for, it reads the
