@@ -54,6 +54,15 @@ func TestCutStepLog(t *testing.T) {
 	}
 }
 
+// A node action that crashes writes no error line, and the step before can end with one
+// in the same second (continue-on-error).
+func TestCutStepLogKeepsAStepWithoutAnErrorLine(t *testing.T) {
+	log := jobLog([]string{"10 ##[error]the step before", "10 ##[group]Run a", "10 crash", "10 Post job cleanup."})
+	if got, ok := cutStepLog(log, second(10), second(10)); !ok || got != log {
+		t.Errorf("got ok=%v\n%swant\n%s", ok, got, log)
+	}
+}
+
 func TestCutStepLogFindsNothing(t *testing.T) {
 	log := jobLog([]string{"09 before", "21 after"})
 	for name, times := range map[string][2]time.Time{

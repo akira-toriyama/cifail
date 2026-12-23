@@ -50,9 +50,9 @@ func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config)
 
 // CollectPartial is Collect for a caller that has a use for a run without its logs.
 // When only the logs cannot be fetched, it returns a result next to the error: the
-// failed jobs and steps with their annotations, no excerpts, and a Note with the
-// reason. A rate limit gives no such result, because the annotations would take more
-// requests.
+// failed jobs and steps with their annotations, the excerpts of the jobs whose log it
+// has, and a Note with the reason. A rate limit gives no such result, because the
+// annotations would take more requests.
 func CollectPartial(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, true)
 }

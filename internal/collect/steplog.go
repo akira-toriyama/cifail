@@ -49,7 +49,9 @@ func cutStepLog(jobLog string, started, completed time.Time) (log string, ok boo
 			break
 		}
 	}
-	if e := lastIndexFunc(lines, isErrorLine); e >= 0 {
+	// A node or docker action can fail without an error line. An error with no start of a
+	// step above it can then belong to the step before, and says nothing about the end.
+	if e := lastIndexFunc(lines, isErrorLine); e >= 0 && slices.ContainsFunc(lines[:e], startsStep) {
 		next := slices.IndexFunc(lines[e:], func(l logLine) bool { return l.sec == last && startsStep(l) })
 		if next >= 0 {
 			lines = lines[:e+next]
