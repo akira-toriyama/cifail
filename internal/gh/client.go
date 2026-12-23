@@ -5,9 +5,11 @@ package gh
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -60,11 +62,11 @@ func ghAuthToken(ctx context.Context) (string, error) {
 }
 
 func (c *Client) newRequest(ctx context.Context, pathOrURL string) (*http.Request, error) {
-	url := pathOrURL
+	target := pathOrURL
 	if strings.HasPrefix(pathOrURL, "/") {
-		url = c.base + pathOrURL
+		target = c.base + pathOrURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, core.APIf("build request: %v", err)
 	}
@@ -84,42 +86,49 @@ func (c *Client) getJSON(ctx context.Context, path string, v any) error {
 // response arrived), for a caller that reads one status as the user's input
 // error instead of an API failure.
 func (c *Client) getJSONStatus(ctx context.Context, path string, v any) (int, error) {
-	req, err := c.newRequest(ctx, path)
+	status, b, err := c.getRaw(ctx, path)
 	if err != nil {
-		return 0, err
+		return status, err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return 0, core.APIf("GET %s: %v", path, err)
+	if err := json.Unmarshal(b, v); err != nil {
+		return status, core.APIf("decode %s: %v", path, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, c.statusError(path, resp)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-		return resp.StatusCode, core.APIf("decode %s: %v", path, err)
-	}
-	return resp.StatusCode, nil
+	return status, nil
 }
 
-func (c *Client) getRaw(ctx context.Context, path string) ([]byte, error) {
+// getRaw returns the HTTP status (0 when no response arrived) and the body of a 200.
+func (c *Client) getRaw(ctx context.Context, path string) (int, []byte, error) {
 	req, err := c.newRequest(ctx, path)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, core.APIf("GET %s: %v", path, err)
+		return 0, nil, transportError(ctx, "GET", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, c.statusError(path, resp)
+		return resp.StatusCode, nil, c.statusError(path, resp)
 	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, core.APIf("read %s: %v", path, err)
+		return resp.StatusCode, nil, transportError(ctx, "read", path, err)
 	}
-	return b, nil
+	return resp.StatusCode, b, nil
+}
+
+// transportError is transient unless ctx ended the request. A *url.Error names the
+// URL that failed, which after the redirect of a log download is a signed one that
+// opens the log to anyone who has it, so only its cause is reported.
+func transportError(ctx context.Context, verb, path string, err error) error {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		err = ue.Err
+	}
+	e := core.APIf("%s %s: %v", verb, path, err)
+	if ctx.Err() != nil {
+		return e
+	}
+	return &core.TransientError{Err: e}
 }
 
 func (c *Client) statusError(path string, resp *http.Response) error {
@@ -128,6 +137,12 @@ func (c *Client) statusError(path string, resp *http.Response) error {
 	if reset, limited := rateLimitReset(resp, msg, time.Now()); limited {
 		return &core.RateLimitError{ResetAt: reset,
 			Err: core.APIf("GitHub rate limit exceeded (GET %s); it resets at %s", path, reset.UTC().Format(time.RFC3339))}
+	}
+	// The body is left out, because `wait` puts this message into the one-line note of
+	// its verdict.
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return &core.TransientError{
+			Err: core.APIf("GitHub GET %s failed (%d %s)", path, resp.StatusCode, http.StatusText(resp.StatusCode))}
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:

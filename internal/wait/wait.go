@@ -18,6 +18,10 @@ const (
 	DefaultTimeout      = 30 * time.Minute
 	DefaultMaxBlock     = 540 * time.Second // < the agent shell's 600s kill: return pending first
 	DefaultStartupGrace = 60 * time.Second  // no-runs-yet window before concluding no_runs
+
+	// MaxFailedPolls is how many polls in a row may fail on a core.TransientError
+	// before Run stops asking.
+	MaxFailedPolls = 5
 )
 
 // RunState is wait's own type, so that wait does not import gh.
@@ -54,7 +58,10 @@ type Poller interface {
 	// Suites returns the commit's GitHub Actions check suites, or nil when the
 	// target is one run. Run asks only when every listed run has completed.
 	Suites(ctx context.Context) ([]Suite, error)
-	Excerpts(ctx context.Context, runID int64) (*model.Result, error) // failing-run jobs + budget
+	// Excerpts returns the failed jobs of a red run and the budget they used. A
+	// result next to an error lacks only the log lines, and its Note says why: it
+	// still makes a verdict.
+	Excerpts(ctx context.Context, runID int64) (*model.Result, error)
 }
 
 // Clock's Sleep returns the error of ctx when it is cancelled, so a Ctrl-C does not
@@ -71,8 +78,9 @@ type Options struct {
 	StartupGrace time.Duration
 }
 
-// Run waits out a rate limit and returns every other Poller error as it is. After a
-// Ctrl-C the error may be ctx's own or the Poller's, so the caller has to look at ctx.
+// Run waits out a rate limit, polls again after a transient failure up to
+// MaxFailedPolls times in a row, and returns every other Poller error as it is. After
+// a Ctrl-C the error may be ctx's own or the Poller's, so the caller has to look at ctx.
 func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, error) {
 	callStart := clk.Now()
 	var st state
@@ -81,28 +89,40 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 			return model.Verdict{}, err
 		}
 		v, err := st.poll(ctx, p, clk, callStart, o)
-		var limit *core.RateLimitError
-		if err != nil && !errors.As(err, &limit) {
+		limit, limited := errors.AsType[*core.RateLimitError](err)
+		_, transient := errors.AsType[*core.TransientError](err)
+		switch {
+		case err == nil:
+			st.failedPolls = 0
+		case transient:
+			st.failedPolls++
+		case !limited:
 			return model.Verdict{}, err
 		}
-		if v != nil {
+		now := clk.Now()
+		// A verdict next to an error lacks the log of a red run. It is worth another
+		// poll, but not worth ending the call without the verdict.
+		stop := st.failedPolls > MaxFailedPolls
+		if v != nil && (err == nil || stop || now.Sub(callStart) >= o.MaxBlock) {
 			return *v, nil
 		}
-		now := clk.Now()
+		if stop {
+			return model.Verdict{}, err
+		}
 		// The deadline measures how long the still-unfinished runs have been
 		// going — not legs that already completed (e.g. an earlier stage of a
 		// workflow chain), whose old start would time us out prematurely. A
 		// not-yet-started (queued, zero StartedAt) run leaves it to MaxBlock.
 		unfinishedSince := earliestIncompleteStart(st.runs)
 		if !unfinishedSince.IsZero() && now.Sub(unfinishedSince) >= o.Timeout {
-			return st.pending("timed_out", clk, limit), nil
+			return st.pending("timed_out", clk, err), nil
 		}
 		if now.Sub(callStart) >= o.MaxBlock {
-			return st.pending("pending", clk, limit), nil
+			return st.pending("pending", clk, err), nil
 		}
 		d := o.Interval
 		switch {
-		case limit != nil:
+		case limited:
 			// A second past the reset, because GitHub states it in whole seconds.
 			// The floor keeps a local clock that runs ahead of GitHub's from
 			// asking every second until the real reset. The deadline caps the
@@ -123,16 +143,17 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 	}
 }
 
-// state is what a wait has learned so far. It outlives a poll that a rate limit
-// cut short, so the verdict can still report the last runs seen.
+// state is what a wait has learned so far. It outlives a poll that a rate limit or a
+// transient failure cut short, so the verdict can still report the last runs seen.
 type state struct {
-	sha      string
-	runs     []RunState
-	seenRuns bool
+	sha         string
+	runs        []RunState
+	seenRuns    bool
+	failedPolls int // transient failures since the last poll that succeeded
 }
 
 // poll asks once. It returns the verdict when the wait is over, and nil when the
-// runs have not finished.
+// runs have not finished. A verdict next to an error lacks the log of a red run.
 func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.Time, o Options) (*model.Verdict, error) {
 	if st.sha == "" {
 		sha, err := p.Target(ctx)
@@ -172,22 +193,22 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 	if !allCompleted(runs) {
 		return nil, nil
 	}
-	v, err := terminalVerdict(ctx, p, st.sha, runs, elapsedS(clk, earliestStart(runs)))
-	if err != nil {
-		return nil, err
-	}
-	return &v, nil
+	return terminalVerdict(ctx, p, st.sha, runs, elapsedS(clk, earliestStart(runs)))
 }
 
 // pending is the verdict of a wait that ends before its runs are known to have
-// finished. With a limit, the runs are as old as the last poll GitHub answered.
-func (st *state) pending(conclusion string, clk Clock, limit *core.RateLimitError) model.Verdict {
+// finished. When the last poll failed, with pollErr, the runs are as old as the last
+// poll GitHub answered.
+func (st *state) pending(conclusion string, clk Clock, pollErr error) model.Verdict {
 	v := pendingVerdict(st.sha, conclusion, st.runs, elapsedS(clk, earliestStart(st.runs)))
-	if limit == nil {
+	if pollErr == nil {
 		return v
 	}
-	note := fmt.Sprintf("GitHub's API rate limit is used up until %s; the runs are as last seen before that",
-		limit.ResetAt.UTC().Format(time.RFC3339))
+	note := fmt.Sprintf("the last poll failed: %v; the runs are as last seen before that", pollErr)
+	if limit, ok := errors.AsType[*core.RateLimitError](pollErr); ok {
+		note = fmt.Sprintf("GitHub's API rate limit is used up until %s; the runs are as last seen before that",
+			limit.ResetAt.UTC().Format(time.RFC3339))
+	}
 	if v.Note != "" {
 		note = v.Note + "; " + note
 	}
@@ -346,8 +367,12 @@ func overallConclusion(runs []RunState) string {
 	}
 }
 
-func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState, elapsed int) (model.Verdict, error) {
+// terminalVerdict returns a verdict next to a core.TransientError when the log of a
+// red run could not be fetched and may be there at the next poll. A log that is gone
+// for good is no error here: the note of its run says so.
+func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState, elapsed int) (*model.Verdict, error) {
 	outs := summaries(runs)
+	var retry error
 	var budget model.Budget
 	var notes []string
 	if n := unlistedNote(runs); n != "" {
@@ -364,7 +389,12 @@ func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState,
 		}
 		res, err := p.Excerpts(ctx, r.ID)
 		if err != nil {
-			return model.Verdict{}, err
+			if res == nil {
+				return nil, err
+			}
+			if _, transient := errors.AsType[*core.TransientError](err); transient {
+				retry = err
+			}
 		}
 		if res == nil {
 			continue
@@ -382,7 +412,7 @@ func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState,
 	if len(notes) > 0 {
 		v.Note = strings.Join(notes, "; ")
 	}
-	return v, nil
+	return &v, retry
 }
 
 // ExitCode uses 124 for both pending and timed_out. The JSON conclusion tells them

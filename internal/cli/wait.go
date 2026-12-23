@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,8 +50,14 @@ func newWaitCmd() *cobra.Command {
 			"A single call blocks at most ~9m (under the agent shell's limit); if CI is\n" +
 			"still running it prints conclusion=pending and exits 124 — re-run the same\n" +
 			"command to resume (elapsed is measured from the run's start, so it stays\n" +
-			"accurate across re-runs). A GitHub rate limit does not end the wait: it\n" +
-			"sleeps until the reset, and a verdict printed before then says when that is.",
+			"accurate across re-runs).\n\n" +
+			"A GitHub rate limit does not end the wait: it sleeps until the reset, and a\n" +
+			"verdict printed before then says when that is. Nor does a poll that fails on\n" +
+			"a 5xx answer, a lost connection or a timeout: wait polls again, and exits 3\n" +
+			"when more than " + strconv.Itoa(wait.MaxFailedPolls) + " polls in a row fail that way.\n\n" +
+			"A failed run whose log cannot be fetched, such as an expired one, is still\n" +
+			"red: exit 1, with its failed jobs and steps and their annotations, and a note\n" +
+			"that says why there are no excerpts.",
 		Example: "  # push, then block until CI concludes\n" +
 			"  git push && cifail wait\n\n" +
 			"  # a pull request by number, from any directory\n" +
@@ -249,7 +256,7 @@ func (p *waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {
 }
 
 func (p *waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, error) {
-	return collect.Collect(ctx, p.c, gh.Target{RunID: runID}, p.cfg)
+	return collect.CollectPartial(ctx, p.c, gh.Target{RunID: runID}, p.cfg)
 }
 
 // normalizeSHA lowercases a full sha (see resolveWaitSHA for why the case matters).

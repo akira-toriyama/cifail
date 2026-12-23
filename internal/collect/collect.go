@@ -4,9 +4,11 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/akira-toriyama/cifail/internal/core"
 	"github.com/akira-toriyama/cifail/internal/extract"
 	"github.com/akira-toriyama/cifail/internal/gh"
 	"github.com/akira-toriyama/cifail/internal/model"
@@ -38,13 +40,29 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 	return a, nil
 }
 
+// noLogs stands in for an archive that could not be fetched.
+type noLogs struct{}
+
+func (noLogs) JobLog(string) (string, bool)       { return "", false }
+func (noLogs) StepLog(string, int) (string, bool) { return "", false }
+
 // Collect returns a core.CodeNoFailure error when the target has no failing run. A
-// failed run without a failing job is a result: its Note says why.
+// failed run without a failing job is a result: its Note says why. A run whose logs
+// cannot be fetched is an error, because the logs are what the caller asked for.
 func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
-	return collectFrom(ctx, ghAdapter{c}, t, cfg)
+	return collectFrom(ctx, ghAdapter{c}, t, cfg, false)
 }
 
-func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) (*model.Result, error) {
+// CollectPartial is Collect for a caller that has a use for a run without its logs.
+// When only the logs cannot be fetched, it returns a result next to the error: the
+// failed jobs and steps with their annotations, no excerpts, and a Note with the
+// reason. A rate limit gives no such result, because the annotations would take more
+// requests.
+func CollectPartial(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
+	return collectFrom(ctx, ghAdapter{c}, t, cfg, true)
+}
+
+func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, partial bool) (*model.Result, error) {
 	run, err := c.ResolveRun(ctx, t)
 	if err != nil {
 		return nil, err
@@ -65,9 +83,15 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 		return result, nil
 	}
 
-	archive, err := c.FetchLogs(ctx, run.ID)
-	if err != nil {
-		return nil, err
+	archive, logErr := c.FetchLogs(ctx, run.ID)
+	if logErr != nil {
+		_, limited := errors.AsType[*core.RateLimitError](logErr)
+		if !partial || limited || ctx.Err() != nil {
+			return nil, logErr
+		}
+		archive = noLogs{}
+		// The message can quote a response body, and a note is one line.
+		result.Note = "no log excerpts: " + strings.Join(strings.Fields(logErr.Error()), " ")
 	}
 
 	// One flat list, so that all steps share one budget and the last failing step
@@ -131,7 +155,7 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config) 
 	}
 
 	result.Jobs = jobs
-	return result, nil
+	return result, logErr
 }
 
 // noFailingJobNote explains a run GitHub concluded as a failure although none of

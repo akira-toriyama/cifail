@@ -2,6 +2,7 @@ package gh
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,11 +21,14 @@ func TestStatusError(t *testing.T) {
 		rateHeader string // "" = header absent
 		body       string
 		wantSubstr string
+		transient  bool
 	}{
-		{"rate limited", http.StatusForbidden, "0", `{"message":"API rate limit exceeded"}`, "rate limit"},
-		{"forbidden without rate header", http.StatusForbidden, "", `{"message":"Resource not accessible"}`, "token may lack access"},
-		{"not found", http.StatusNotFound, "", `{"message":"Not Found"}`, "not found"},
-		{"server error", http.StatusInternalServerError, "", "boom", "failed"},
+		{"rate limited", http.StatusForbidden, "0", `{"message":"API rate limit exceeded"}`, "rate limit", false},
+		{"forbidden without rate header", http.StatusForbidden, "", `{"message":"Resource not accessible"}`, "token may lack access", false},
+		{"not found", http.StatusNotFound, "", `{"message":"Not Found"}`, "not found", false},
+		{"unprocessable", http.StatusUnprocessableEntity, "", "", "failed (422)", false},
+		{"server error", http.StatusInternalServerError, "", "boom", "failed (500 Internal Server Error)", true},
+		{"bad gateway", http.StatusBadGateway, "", "<html>", "failed (502 Bad Gateway)", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,7 +41,7 @@ func TestStatusError(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			_, err := testClient(srv).getRaw(context.Background(), "/x")
+			_, _, err := testClient(srv).getRaw(context.Background(), "/x")
 			if err == nil {
 				t.Fatalf("getRaw on %d = nil error, want an API error", tc.status)
 			}
@@ -47,7 +51,61 @@ func TestStatusError(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantSubstr)
 			}
+			if got := isTransient(err); got != tc.transient {
+				t.Errorf("transient = %v, want %v", got, tc.transient)
+			}
 		})
+	}
+}
+
+func isTransient(err error) bool {
+	_, ok := errors.AsType[*core.TransientError](err)
+	return ok
+}
+
+func TestTransportErrorsAreTransient(t *testing.T) {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer slow.Close()
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte(`{"id":`))
+	}))
+	defer cut.Close()
+
+	timeout := testClient(slow)
+	timeout.http.Timeout = 50 * time.Millisecond
+	for name, c := range map[string]*Client{
+		"refused connection": testClient(closed), "timeout": timeout, "body cut short": testClient(cut),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := c.Run(context.Background(), 1); !isTransient(err) {
+				t.Errorf("err = %v, want a transient error", err)
+			}
+		})
+	}
+
+	t.Run("cancelled by the caller", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := testClient(cut).Run(ctx, 1); err == nil || isTransient(err) {
+			t.Errorf("err = %v, want an error that is not transient", err)
+		}
+	})
+}
+
+// The log endpoint redirects to a storage URL whose query carries the signature.
+func TestTransportErrorKeepsTheSignedURLOut(t *testing.T) {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, closed.URL+"/logs?signature=secret", http.StatusFound)
+	}))
+	defer srv.Close()
+	_, err := testClient(srv).FetchLogs(context.Background(), 1)
+	if !isTransient(err) || strings.Contains(err.Error(), "secret") {
+		t.Errorf("err = %v, want a transient error without the signed URL", err)
 	}
 }
 
