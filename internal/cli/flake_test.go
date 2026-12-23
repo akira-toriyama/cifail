@@ -146,6 +146,33 @@ func TestBuildEvidenceCapsSiblings(t *testing.T) {
 	}
 }
 
+// A run of another workflow or event proves nothing, so it must not use up the cap and
+// hide a sibling that does.
+func TestBuildEvidenceCapCountsOnlyMatchingSiblings(t *testing.T) {
+	run := model.Run{ID: 1, WorkflowID: 42, HeadSHA: "sha", HeadBranch: "main", Name: "CI", Event: "push", Attempt: 1}
+	f := fakeProber{
+		allJobs: map[int64][]gh.JobResult{
+			1: {{Name: "a", Conclusion: "failure"}},
+			4: {{Name: "a", Conclusion: "success"}},
+		},
+		siblings: []gh.RunSummary{
+			{ID: 2, WorkflowID: 99, Status: "completed", Conclusion: "success", Event: "push"},
+			{ID: 3, WorkflowID: 42, Status: "completed", Conclusion: "success", Event: "pull_request"},
+			{ID: 4, WorkflowID: 42, Status: "completed", Conclusion: "success", Event: "push"},
+		},
+	}
+	ev, err := buildEvidence(context.Background(), f, run, flake.Config{MaxSiblings: 1, BranchWindow: 20})
+	if err != nil {
+		t.Fatalf("buildEvidence: %v", err)
+	}
+	if len(ev.Siblings) != 1 || ev.Siblings[0].ID != 4 {
+		t.Errorf("siblings = %+v, want just run 4", ev.Siblings)
+	}
+	if v := flake.Decide(ev); v.Verdict != flake.VerdictLikelyFlaky {
+		t.Errorf("verdict = %q, want likely_flaky", v.Verdict)
+	}
+}
+
 type fakeProber struct {
 	allJobs      map[int64][]gh.JobResult
 	attemptJobs  map[string][]gh.JobResult // key "runID/attempt"
