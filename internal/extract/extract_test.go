@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func linesOf(o StepOutput) []string {
@@ -168,5 +169,113 @@ func TestExtract_globalBudgetTailStepFirst(t *testing.T) {
 	}
 	if budget.LimitBytes != 600 {
 		t.Errorf("budget.LimitBytes = %d, want 600", budget.LimitBytes)
+	}
+}
+
+// failingLog is longer than the default budget, and its errors alone are too, so a step
+// that may spend the whole budget leaves nothing for the others.
+func failingLog(step int) string {
+	var b strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&b, "step %d: error: noise %d\n", step, i)
+	}
+	fmt.Fprintf(&b, "##[error]step %d broke\n", step)
+	for i := range 20 {
+		fmt.Fprintf(&b, "step %d: cleanup %d\n", step, i)
+	}
+	return b.String()
+}
+
+func TestExtract_everyFailedStepShowsItsError(t *testing.T) {
+	for _, n := range []int{2, 5, 40} {
+		steps := make([]StepInput, n)
+		for i := range steps {
+			steps[i] = StepInput{Number: i, Log: failingLog(i)}
+		}
+		outs, budget := Extract(steps, Default())
+		for i, o := range outs {
+			if want := fmt.Sprintf("##[error]step %d broke", i); !slices.Contains(linesOf(o), want) {
+				t.Errorf("%d steps: step %d lost %q, kept %q", n, i, want, linesOf(o))
+			}
+		}
+		if budget.UsedBytes > budget.LimitBytes {
+			t.Errorf("%d steps: used %d of %d bytes", n, budget.UsedBytes, budget.LimitBytes)
+		}
+	}
+}
+
+func TestExtract_lastStepGetsWhatTheOthersDoNotNeed(t *testing.T) {
+	cfg := Default()
+	long, short := failingLog(0), "error: boom\n"
+	alone, _ := Extract([]StepInput{{Log: long}}, Config{
+		BudgetBytes: cfg.BudgetBytes - len(short), Context: cfg.Context, Head: cfg.Head, Tail: cfg.Tail, Floor: cfg.Floor,
+	})
+	// The empty log is a step that has no file in the archive.
+	outs, _ := Extract([]StepInput{{Log: short}, {Log: ""}, {Log: long}}, cfg)
+	if got, want := outs[2].UsedBytes, alone[0].UsedBytes; got != want {
+		t.Errorf("the last step used %d bytes, want %d: all but the %d of the short step", got, want, len(short))
+	}
+	if outs[0].OmittedLines != 0 {
+		t.Errorf("the short step lost %d lines", outs[0].OmittedLines)
+	}
+}
+
+func TestExtractStep_cutsAnErrorLongerThanTheBudget(t *testing.T) {
+	const budget = 1024
+	filler := strings.Repeat("filler line of output\n", 200)
+	long := "##[error]the start " + strings.Repeat("あ", 5000) + " the end"
+	out := ExtractStep(StepInput{Log: filler + long + "\n" + filler}, budget, Default())
+
+	var got string
+	for _, l := range linesOf(out) {
+		if strings.HasPrefix(l, "##[error]the start ") {
+			got = l
+		}
+	}
+	head, rest, ok := strings.Cut(got, "[... ")
+	omitted, tail, ok2 := strings.Cut(rest, " bytes omitted ...]")
+	if !ok || !ok2 || !strings.HasSuffix(tail, " the end") {
+		t.Fatalf("want the start and the end of the error around a mark, got %q in %q", got, linesOf(out))
+	}
+	if want := fmt.Sprint(len(long) - len(head) - len(tail)); omitted != want {
+		t.Errorf("the mark says %s bytes, want %s", omitted, want)
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("the cut split a character: %q", got)
+	}
+	if out.UsedBytes > budget {
+		t.Errorf("used %d of %d bytes", out.UsedBytes, budget)
+	}
+	if !slices.Contains(linesOf(out), "filler line of output") {
+		t.Errorf("the long line pushed out everything around it")
+	}
+}
+
+// Without an error to look for, a log of one long line still has to show something.
+func TestExtractStep_cutsALongLineWithoutAnError(t *testing.T) {
+	got := linesOf(ExtractStep(StepInput{Log: strings.Repeat("x", 9000)}, 8192, Default()))
+	if len(got) != 1 || !strings.Contains(got[0], "bytes omitted") {
+		t.Errorf("want the one line, cut; got %d lines", len(got))
+	}
+}
+
+func TestExtractStep_strongestErrorGoesBeforeTheFloor(t *testing.T) {
+	long := strings.Repeat("x", 90)
+	log := strings.Repeat(long+"\n", 20) + "panic: boom\n" + strings.Repeat(long+"\n", 20)
+	if got := linesOf(ExtractStep(StepInput{Log: log}, 100, Default())); !slices.Contains(got, "panic: boom") {
+		t.Errorf("the lines at the ends used up the budget: %q", got)
+	}
+}
+
+func TestCutMiddle_neverSplitsACharacter(t *testing.T) {
+	line := strings.Repeat("aé漢😀", 50)
+	for room := range len(line) {
+		got := cutMiddle(line, room)
+		if got == line {
+			continue // no room for the mark
+		}
+		if len(got) > room || !utf8.ValidString(got) {
+			t.Fatalf("room %d: got %d bytes, %q", room, len(got), got)
+		}
 	}
 }
