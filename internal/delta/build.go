@@ -30,7 +30,7 @@ func Build(ev Evidence, cfg Config) model.DeltaReport {
 	}
 
 	if ev.Green == nil {
-		notes = append([]string{"no green run of this workflow found on the branch (within log retention); nothing to diff against"}, notes...)
+		notes = append([]string{"no green run of this workflow found on the branch before the failing run (within log retention); nothing to diff against"}, notes...)
 		r.Note = strings.Join(notes, "; ")
 		return r
 	}

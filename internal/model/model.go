@@ -2,6 +2,8 @@
 // library, so every layer can share it.
 package model
 
+import "time"
+
 type Result struct {
 	Run    Run    `json:"run"`
 	Jobs   []Job  `json:"jobs"`
@@ -24,6 +26,8 @@ type Run struct {
 	HeadSHA    string `json:"head_sha"`
 	Attempt    int    `json:"run_attempt,omitempty"`
 	HTMLURL    string `json:"html_url"`
+	// CreatedAt is what `delta` looks for an earlier green run by. It is not output.
+	CreatedAt time.Time `json:"-"`
 }
 
 type Job struct {

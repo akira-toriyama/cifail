@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveRunCarriesWorkflowID(t *testing.T) {
@@ -48,6 +49,37 @@ func TestBranchRunsCarryHeadSHA(t *testing.T) {
 	}
 }
 
+// A branch that went green again after the failure has a newer green run, and that one is
+// not what the failing run broke from.
+func TestLastGreenRunIsBeforeTheFailingRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/actions/runs/42"):
+			_, _ = io.WriteString(w, `{"id":42,"workflow_id":7,"status":"completed","conclusion":"failure",
+				"head_branch":"main","created_at":"2026-12-15T09:57:12Z"}`)
+		case r.URL.Query().Get("created") == "<2026-12-15T09:57:12Z":
+			_, _ = io.WriteString(w, `{"total_count":1,"workflow_runs":[{"id":41}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"total_count":2,"workflow_runs":[{"id":43}]}`)
+		}
+	}))
+	defer srv.Close()
+
+	c := testClient(srv)
+	run, err := c.ResolveRun(context.Background(), Target{RunID: 42})
+	if err != nil {
+		t.Fatalf("ResolveRun: %v", err)
+	}
+	green, ok, err := c.LastGreenRun(context.Background(), run.WorkflowID, run.HeadBranch, run.CreatedAt)
+	if err != nil {
+		t.Fatalf("LastGreenRun: %v", err)
+	}
+	if !ok || green.ID != 41 {
+		t.Errorf("green = %d (ok=%v), want 41, the green run before the failure", green.ID, ok)
+	}
+}
+
 func TestLastGreenRun(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/actions/workflows/7/runs") {
@@ -64,7 +96,7 @@ func TestLastGreenRun(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{Owner: "o", Repo: "r", token: "t", http: srv.Client(), base: srv.URL}
-	run, ok, err := c.LastGreenRun(context.Background(), 7, "main")
+	run, ok, err := c.LastGreenRun(context.Background(), 7, "main", time.Now())
 	if err != nil {
 		t.Fatalf("LastGreenRun: %v", err)
 	}
@@ -81,7 +113,7 @@ func TestLastGreenRunNotFound(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{Owner: "o", Repo: "r", token: "t", http: srv.Client(), base: srv.URL}
-	_, ok, err := c.LastGreenRun(context.Background(), 7, "main")
+	_, ok, err := c.LastGreenRun(context.Background(), 7, "main", time.Now())
 	if err != nil {
 		t.Fatalf("LastGreenRun: %v", err)
 	}

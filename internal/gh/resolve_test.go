@@ -40,6 +40,36 @@ func TestResolveRunBranchPicksNewestCompletedFailure(t *testing.T) {
 	}
 }
 
+// More runs than one page can be newer than the failure, so the page has to be asked for
+// by status.
+func TestResolveRunFindsFailureBehindAPageOfOtherRuns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/pulls/9"):
+			_, _ = io.WriteString(w, `{"head":{"sha":"abc","ref":"feature"}}`)
+		case r.URL.Query().Get("status") == "failure":
+			_, _ = io.WriteString(w, `{"total_count":1,"workflow_runs":[
+				{"id":2,"status":"completed","conclusion":"failure"}]}`)
+		default:
+			page := strings.Repeat(`{"id":3,"status":"completed","conclusion":"success"},`, 30)
+			_, _ = io.WriteString(w, `{"total_count":31,"workflow_runs":[`+strings.TrimSuffix(page, ",")+`]}`)
+		}
+	}))
+	defer srv.Close()
+
+	for _, target := range []Target{{Branch: "main"}, {PR: 9}} {
+		run, err := testClient(srv).ResolveRun(context.Background(), target)
+		if err != nil {
+			t.Errorf("ResolveRun(%+v): %v", target, err)
+			continue
+		}
+		if run.ID != 2 {
+			t.Errorf("ResolveRun(%+v) = run %d, want the failure (2)", target, run.ID)
+		}
+	}
+}
+
 func TestResolveRunNoFailingRunIsSoftMiss(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

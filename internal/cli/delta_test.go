@@ -64,17 +64,20 @@ type fakeDeltaProber struct {
 	allJobs map[int64][]gh.JobResult
 	green   gh.RunSummary
 	greenOK bool
-	cmp     gh.Comparison
-	cmpErr  error
-	logs    map[int64]fakeDeltaArchive
-	logsErr map[int64]error
+	// greenBefore is the time the last LastGreenRun call was given.
+	greenBefore time.Time
+	cmp         gh.Comparison
+	cmpErr      error
+	logs        map[int64]fakeDeltaArchive
+	logsErr     map[int64]error
 }
 
 func (f *fakeDeltaProber) AllJobs(_ context.Context, runID int64) ([]gh.JobResult, error) {
 	return f.allJobs[runID], nil
 }
 
-func (f *fakeDeltaProber) LastGreenRun(_ context.Context, _ int64, _ string) (gh.RunSummary, bool, error) {
+func (f *fakeDeltaProber) LastGreenRun(_ context.Context, _ int64, _ string, before time.Time) (gh.RunSummary, bool, error) {
+	f.greenBefore = before
 	return f.green, f.greenOK, nil
 }
 
@@ -92,6 +95,7 @@ func (f *fakeDeltaProber) FetchLogs(_ context.Context, runID int64) (logArchive,
 var deltaTestRun = model.Run{
 	ID: 123, WorkflowID: 7, HeadBranch: "main", HeadSHA: "abc",
 	Conclusion: "failure", Attempt: 1, HTMLURL: "f",
+	CreatedAt: time.Date(2026, 12, 15, 9, 57, 12, 0, time.UTC),
 }
 
 func TestBuildDeltaEvidence(t *testing.T) {
@@ -115,6 +119,9 @@ func TestBuildDeltaEvidence(t *testing.T) {
 	}
 	if ev.Green == nil || ev.Green.SHA != "def" {
 		t.Fatalf("Green = %+v, want sha def", ev.Green)
+	}
+	if !p.greenBefore.Equal(deltaTestRun.CreatedAt) {
+		t.Errorf("green run looked for before %v, want the failing run's creation time %v", p.greenBefore, deltaTestRun.CreatedAt)
 	}
 	if ev.Compare == nil || ev.Compare.AheadBy != 2 || len(ev.Compare.Files) != 1 {
 		t.Fatalf("Compare = %+v, want ahead 2 with 1 file", ev.Compare)

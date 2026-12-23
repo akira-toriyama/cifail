@@ -32,6 +32,7 @@ type apiRun struct {
 	HeadSHA      string    `json:"head_sha"`
 	RunAttempt   int       `json:"run_attempt"`
 	HTMLURL      string    `json:"html_url"`
+	CreatedAt    time.Time `json:"created_at"`
 	RunStartedAt time.Time `json:"run_started_at"`
 }
 
@@ -111,7 +112,10 @@ func (c *Client) ResolveCommit(ctx context.Context, ref string) (string, error) 
 	return commit.SHA, nil
 }
 
+// latestFailure has the server filter by status, so that newer runs that did not fail
+// cannot fill the page and hide an older failure.
 func (c *Client) latestFailure(ctx context.Context, filter url.Values, desc string) (model.Run, error) {
+	filter.Set("status", "failure")
 	filter.Set("per_page", "30")
 	var list apiRunList
 	if err := c.getJSON(ctx, c.repoPath("/actions/runs?"+filter.Encode()), &list); err != nil {
@@ -138,6 +142,7 @@ func toRun(r apiRun) model.Run {
 		HeadSHA:    r.HeadSHA,
 		Attempt:    r.RunAttempt,
 		HTMLURL:    r.HTMLURL,
+		CreatedAt:  r.CreatedAt,
 	}
 }
 

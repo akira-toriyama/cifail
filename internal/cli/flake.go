@@ -155,6 +155,11 @@ func buildEvidence(ctx context.Context, p flakeProber, run model.Run, cfg flake.
 		if s.ID == run.ID || s.Status != "completed" {
 			continue
 		}
+		// Decide ignores a run of another workflow or event. Dropping it before the cap
+		// keeps it from using up the cap and hiding a sibling that counts.
+		if s.WorkflowID != run.WorkflowID || s.Event != run.Event {
+			continue
+		}
 		if len(ev.Siblings) >= cfg.MaxSiblings {
 			break
 		}
