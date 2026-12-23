@@ -26,15 +26,15 @@ func newDeltaCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delta [run-id]",
 		Short: "Report what changed between a failing run and the last green run",
-		Long: "delta anchors on a RED workflow run, finds the last GREEN run of the same\n" +
-			"workflow on the same branch, and reports the input delta between them in one\n" +
+		Long: "delta anchors on a RED workflow run, finds the last GREEN run before it of the\n" +
+			"same workflow on the same branch, and reports the input delta between them in one\n" +
 			"bounded JSON document: commit range (top dirs, lockfiles, workflow edits),\n" +
 			"resolved action SHAs and runner image (drift no text diff can catch), and the\n" +
 			"jobs that newly fail. When both runs share the same commit, commit_range is\n" +
 			"omitted and the note pivots to environment drift.\n\n" +
-			"Any produced report exits 0 — including degraded ones (no green run in\n" +
-			"retention, expired logs); branch on the JSON fields. 1 means the target run\n" +
-			"was not red / not found, 2 usage, 3 API/IO.",
+			"Any produced report exits 0 — including degraded ones (no earlier green\n" +
+			"run in retention, expired logs); branch on the JSON fields. 1 means the target\n" +
+			"run was not red / not found, 2 usage, 3 API/IO.",
 		Example: "  # diff a specific red run against its last green baseline\n" +
 			"  cifail delta 28083877791\n\n" +
 			"  # enter from a pull request (its latest failing run)\n" +
@@ -136,7 +136,7 @@ type logArchive interface {
 
 type deltaProber interface {
 	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
-	LastGreenRun(ctx context.Context, workflowID int64, branch string) (gh.RunSummary, bool, error)
+	LastGreenRun(ctx context.Context, workflowID int64, branch string, before time.Time) (gh.RunSummary, bool, error)
 	CompareCommits(ctx context.Context, base, head string) (gh.Comparison, error)
 	FetchLogs(ctx context.Context, runID int64) (logArchive, error)
 }
@@ -175,7 +175,7 @@ func buildDeltaEvidence(ctx context.Context, p deltaProber, run model.Run, now t
 	if run.WorkflowID == 0 || run.HeadBranch == "" {
 		return ev, ctx.Err()
 	}
-	green, ok, err := p.LastGreenRun(ctx, run.WorkflowID, run.HeadBranch)
+	green, ok, err := p.LastGreenRun(ctx, run.WorkflowID, run.HeadBranch, run.CreatedAt)
 	if err != nil {
 		return delta.Evidence{}, err
 	}

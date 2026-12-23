@@ -32,6 +32,7 @@ type apiRun struct {
 	HeadSHA      string    `json:"head_sha"`
 	RunAttempt   int       `json:"run_attempt"`
 	HTMLURL      string    `json:"html_url"`
+	CreatedAt    time.Time `json:"created_at"`
 	RunStartedAt time.Time `json:"run_started_at"`
 }
 
@@ -141,6 +142,7 @@ func toRun(r apiRun) model.Run {
 		HeadSHA:    r.HeadSHA,
 		Attempt:    r.RunAttempt,
 		HTMLURL:    r.HTMLURL,
+		CreatedAt:  r.CreatedAt,
 	}
 }
 
