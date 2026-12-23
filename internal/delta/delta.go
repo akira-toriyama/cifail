@@ -58,7 +58,7 @@ type SetupLog struct {
 // fields say why and go into the report as they are.
 type Evidence struct {
 	Failing RunMeta
-	Green   *RunMeta // nil: no green run of this workflow on the branch
+	Green   *RunMeta // nil: no green run of this workflow on the branch before the failing one
 	Now     time.Time
 
 	Compare     *Comparison // nil: same commit, no green, or comparison degraded
