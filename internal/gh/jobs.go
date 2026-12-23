@@ -104,8 +104,8 @@ func (c *Client) listJobs(ctx context.Context, endpoint string) ([]JobResult, er
 	return out, nil
 }
 
-// FailedJobs returns a failing job without a failing step too, with no Steps, so the
-// caller can fall back to the whole job log.
+// FailedJobs returns the jobs that failed or timed out. One without such a step has no
+// Steps, so that the caller can fall back to the whole job log.
 func (c *Client) FailedJobs(ctx context.Context, runID int64) ([]FailedJob, error) {
 	jobs, err := c.fetchAllJobs(ctx, fmt.Sprintf("/actions/runs/%d/jobs", runID))
 	if err != nil {
@@ -116,20 +116,22 @@ func (c *Client) FailedJobs(ctx context.Context, runID int64) ([]FailedJob, erro
 	for _, j := range jobs {
 		sameLogName[logName(j.Name)]++
 	}
-	var failed []FailedJob
+	var out []FailedJob
 	for _, j := range jobs {
-		if j.Conclusion != "failure" {
+		if !failed(j.Conclusion) {
 			continue
 		}
 		fj := FailedJob{ID: j.ID, Name: j.Name, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL,
 			SharesLogName: sameLogName[logName(j.Name)] > 1}
 		for _, s := range j.Steps {
-			if s.Conclusion == "failure" {
+			if failed(s.Conclusion) {
 				fj.Steps = append(fj.Steps, FailedStep{Number: s.Number, Name: s.Name,
 					StartedAt: s.StartedAt, CompletedAt: s.CompletedAt})
 			}
 		}
-		failed = append(failed, fj)
+		out = append(out, fj)
 	}
-	return failed, nil
+	return out, nil
 }
+
+func failed(conclusion string) bool { return conclusion == "failure" || conclusion == "timed_out" }

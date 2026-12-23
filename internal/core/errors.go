@@ -13,8 +13,8 @@ import (
 type Code int
 
 const (
-	CodeOK        Code = 0 // a failure run was found and its logs were extracted
-	CodeNoFailure Code = 1 // no failing run found for the target (a soft miss, not an error)
+	CodeOK        Code = 0 // a red run was found, and its log or its cause printed
+	CodeNoFailure Code = 1 // no red run for the target, or it has not finished (a soft miss, not an error)
 	CodeUsage     Code = 2 // bad usage or invalid input — fix the args, do not retry
 	CodeAPI       Code = 3 // GitHub API / network / IO failure
 

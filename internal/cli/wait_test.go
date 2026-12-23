@@ -239,7 +239,7 @@ func TestRealClockSleepCancels(t *testing.T) {
 	}
 }
 
-// fakeGitHub answers the requests of `wait --run 7 -R o/r`, by the path after
+// fakeGitHub answers the requests a command makes about o/r, by the path after
 // /repos/o/r, with the scripted answers in order. The last one repeats.
 type fakeGitHub struct {
 	answers map[string][]answer
@@ -274,9 +274,14 @@ func runIs(status, conclusion string) answer {
 	return answer{200, fmt.Sprintf(`{"id":7,"name":"ci","status":%q,"conclusion":%q,"head_sha":"1c27b08e9d"}`, status, conclusion)}
 }
 
-// waitOnRun7 runs the whole command against f: only the network and the `gh` that
-// hands out the token are replaced.
 func waitOnRun7(t *testing.T, f *fakeGitHub) (stdout string, err error) {
+	t.Helper()
+	return runCifail(t, f, "wait", "-R", "o/r", "--run", "7", "--interval", "1ms")
+}
+
+// runCifail runs a whole command against f: only the network and the `gh` that hands
+// out the token are replaced.
+func runCifail(t *testing.T, f *fakeGitHub, args ...string) (stdout string, err error) {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho token\n"), 0o755); err != nil {
@@ -289,9 +294,10 @@ func waitOnRun7(t *testing.T, f *fakeGitHub) (stdout string, err error) {
 	out, http.DefaultTransport = &buf, f
 	t.Cleanup(func() { out, http.DefaultTransport = oldOut, oldTransport })
 
-	withWaitFlags(t)
-	cmd := newWaitCmd()
-	cmd.SetArgs([]string{"-R", "o/r", "--run", "7", "--interval", "1ms"})
+	// newRootCmd sets every flag variable to its default, for this test and for the next.
+	cmd := newRootCmd()
+	t.Cleanup(func() { newRootCmd() })
+	cmd.SetArgs(args)
 	err = cmd.ExecuteContext(context.Background())
 	return buf.String(), err
 }

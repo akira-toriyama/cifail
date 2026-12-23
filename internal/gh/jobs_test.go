@@ -50,6 +50,28 @@ func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
 	}
 }
 
+// GitHub calls a job that ran into its timeout-minutes cancelled (denoland/deno run
+// 51029382862), but its API documents timed_out too.
+func TestFailedJobsKeepsATimedOutJob(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"total_count":2,"jobs":[
+			{"id":1,"name":"lint","conclusion":"cancelled"},
+			{"id":2,"name":"test","conclusion":"timed_out","steps":[
+				{"number":1,"name":"build","conclusion":"success"},
+				{"number":2,"name":"go test","conclusion":"timed_out"},
+				{"number":3,"name":"report","conclusion":"skipped"}]}]}`)
+	}))
+	defer srv.Close()
+
+	failed, err := testClient(srv).FailedJobs(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("FailedJobs: %v", err)
+	}
+	if len(failed) != 1 || failed[0].Name != "test" || len(failed[0].Steps) != 1 || failed[0].Steps[0].Name != "go test" {
+		t.Errorf("failed = %+v, want the timed-out job with its timed-out step", failed)
+	}
+}
+
 func TestFailedJobsMarksASharedLogName(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"total_count":4,"jobs":[

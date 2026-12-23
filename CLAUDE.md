@@ -38,12 +38,20 @@ internal/version      → build version/commit/date (ldflags-injected)
 
 ## exit code の契約（安定。script と agent がこれで分岐する）
 
-基本の code（`0` 取り出した · `1` 失敗した run が無い · `2` 使い方 · `3` API/IO · `130` 中断）と stderr の error
+基本の code（`0` 取り出した · `1` 赤い run が無いか、まだ終わっていない · `2` 使い方 · `3` API/IO · `130` 中断）と stderr の error
 object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`delta` は、それぞれの `--help` で自分の code を
 述べる。定義は `internal/core/errors.go` にある。code を変えるときは、それを述べる help の文も一緒に変える。下の
 段落は、各コマンドが結果をその code に対応させる理由を持つ。
 
-`wait` subcommand は、これに `124` を足す（呼び出し時間か deadline のうちに run が終わらなかった。conclusion が
+素の `cifail --run` は、conclusion が `failure`・`cancelled`・`timed_out`・`startup_failure` の run に `0` を返す
+（`gh.ResolveRedRun`）。prq は、この 4 つの check に `cifail --run <id>` を示す。落ちた job が無い run では、`note` に
+書く理由が、呼び出し側の求めた答えである。`cancelled` の run では、落ちた job があっても、止められた job の理由を
+`note` に書く。ほかの job が止められると落ちる gate の job（dotfiles の `ci-gate`、glyph の `mutations`）の log には、
+その理由が無い。`flake` と `delta` は、落ちた job を比べるので、`failure` の run だけを受ける
+（`gh.ResolveRun`）。`--pr` と `--branch` は、どのコマンドでも `failure` の run だけを探す。まだ終わっていない run は `1` で、
+message が `cifail wait --run <id>` を示す。`124` は返さない。それは `wait` だけの code である。
+
+`wait` subcommand は、基本の code に `124` を足す（呼び出し時間か deadline のうちに run が終わらなかった。conclusion が
 `pending`=再実行 と `timed_out` を区別する）。`wait` での `1` は、CI の run が赤になったこと（failure/cancelled）を
 意味する。`wait` は、exit が 0 でないときも、`core.Error.Silent` によって verdict を **stdout** に書く（stderr の
 envelope は無い）。
