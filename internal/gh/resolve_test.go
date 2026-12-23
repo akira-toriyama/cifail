@@ -2,6 +2,7 @@ package gh
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/akira-toriyama/cifail/internal/core"
+	"github.com/akira-toriyama/cifail/internal/model"
 )
 
 func testClient(srv *httptest.Server) *Client {
@@ -84,22 +86,71 @@ func TestResolveRunNoFailingRunIsSoftMiss(t *testing.T) {
 	}
 }
 
-func TestResolveRunByIDNonFailureIsSoftMiss(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/actions/runs/42") {
-			t.Errorf("path = %q, want .../actions/runs/42", r.URL.Path)
+// ResolveRedRun is what explains the runs that prq calls failing. ResolveRun stays with
+// `failure`, because flake and delta compare failed jobs.
+func TestResolveRunByIDConclusions(t *testing.T) {
+	for _, tc := range []struct {
+		status, conclusion string
+		run, redRun        bool
+		message            string
+	}{
+		{"completed", "failure", true, true, ""},
+		{"completed", "cancelled", false, true, `run 42 did not fail (conclusion="cancelled")`},
+		{"completed", "timed_out", false, true, `run 42 did not fail (conclusion="timed_out")`},
+		{"completed", "startup_failure", false, true, `run 42 did not fail (conclusion="startup_failure")`},
+		{"completed", "success", false, false, `run 42 did not fail (conclusion="success")`},
+		{"completed", "skipped", false, false, `run 42 did not fail (conclusion="skipped")`},
+		{"completed", "neutral", false, false, `run 42 did not fail (conclusion="neutral")`},
+		{"completed", "action_required", false, false, `run 42 did not fail (conclusion="action_required")`},
+		{"in_progress", "", false, false,
+			"run 42 has not finished (status=\"in_progress\"): `cifail wait --run 42 -R o/r` waits for it and prints the verdict"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"id":42,"status":%q,"conclusion":%q}`, tc.status, tc.conclusion)
+		}))
+		c := testClient(srv)
+		for _, r := range []struct {
+			name    string
+			resolve func(context.Context, Target) (model.Run, error)
+			accepts bool
+		}{{"ResolveRun", c.ResolveRun, tc.run}, {"ResolveRedRun", c.ResolveRedRun, tc.redRun}} {
+			run, err := r.resolve(context.Background(), Target{RunID: 42})
+			if run.ID != 42 {
+				t.Errorf("%s of a %q run: ID = %d, want 42", r.name, tc.conclusion, run.ID)
+			}
+			if r.accepts {
+				if err != nil {
+					t.Errorf("%s of a %q run: %v", r.name, tc.conclusion, err)
+				}
+				continue
+			}
+			if ce := core.AsError(err); ce == nil || ce.Code != core.CodeNoFailure || ce.Msg != tc.message {
+				t.Errorf("%s of a %q run: err = %v, want code 1 with %q", r.name, tc.conclusion, err, tc.message)
+			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":42,"status":"completed","conclusion":"success","html_url":"h"}`)
+		srv.Close()
+	}
+}
+
+func TestResolveRedRunByPRAndBranchTakesOnlyAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pulls/9") {
+			_, _ = io.WriteString(w, `{"head":{"sha":"abc","ref":"feature"}}`)
+			return
+		}
+		if got := r.URL.Query().Get("status"); got != "failure" {
+			t.Errorf("asked for status %q, want failure", got)
+		}
+		_, _ = io.WriteString(w, `{"total_count":2,"workflow_runs":[
+			{"id":3,"status":"completed","conclusion":"cancelled"},
+			{"id":2,"status":"completed","conclusion":"failure"}]}`)
 	}))
 	defer srv.Close()
 
-	run, err := testClient(srv).ResolveRun(context.Background(), Target{RunID: 42})
-	if ce := core.AsError(err); ce == nil || ce.Code != core.CodeNoFailure {
-		t.Fatalf("err = %v, want a CodeNoFailure soft miss", err)
-	}
-	if run.ID != 42 {
-		t.Errorf("run.ID = %d, want 42 (metadata still returned on a soft miss)", run.ID)
+	for _, target := range []Target{{Branch: "main"}, {PR: 9}} {
+		if run, err := testClient(srv).ResolveRedRun(context.Background(), target); err != nil || run.ID != 2 {
+			t.Errorf("ResolveRedRun(%+v) = (run %d, %v), want the failure (2)", target, run.ID, err)
+		}
 	}
 }
 

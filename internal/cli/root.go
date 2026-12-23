@@ -66,6 +66,10 @@ func newRootCmd() *cobra.Command {
 			"instead of the ~130 KB `gh run view --log-failed` dump.\n\n" +
 			"With no target flags it inspects the current branch of the repo in the working\n" +
 			"directory, reusing your `gh` CLI authentication.\n\n" +
+			"A PR or a branch resolves to its newest run that concluded failure. --run also\n" +
+			"takes a run that concluded cancelled, timed_out or startup_failure. A run that\n" +
+			"has not finished is not read, even when a job of it has failed: the error names\n" +
+			"the `cifail wait` command for it.\n\n" +
 			"Which command to run:\n" +
 			"  cifail         a run is red: print the log of its failed steps, cut to a byte budget\n" +
 			"  cifail wait    a commit was pushed: block until its runs finish, then print a verdict\n" +
@@ -76,13 +80,13 @@ func newRootCmd() *cobra.Command {
 			"budget that was spent. An excerpt's reason is full, head, tail or match (an\n" +
 			"error line and its context); a gap between two excerpts' line ranges means\n" +
 			"lines were omitted there. A line longer than its step's share of the budget\n" +
-			"keeps its start and its end around the mark [... N bytes omitted ...]. A\n" +
-			"failed run with no failing job prints the run and a note with the cause: a job\n" +
-			"was cancelled because no runner picked it up (rerun it), or the workflow file\n" +
-			"has a syntax error.\n\n" +
-			"Exit codes: 0 a failing run was found and its log extracted · 1 no failing\n" +
-			"run for the target · 2 usage, fix the arguments · 3 GitHub API, network or\n" +
-			"IO failure · 130 interrupted. On 1, 2 and 3 one\n" +
+			"keeps its start and its end around the mark [... N bytes omitted ...]. A run\n" +
+			"with no failed job prints the run, no jobs, and a note with the cause: its jobs\n" +
+			"were cancelled, with GitHub's reason (a newer run, a time limit, no runner), or\n" +
+			"the workflow file has a syntax error.\n\n" +
+			"Exit codes: 0 a red run was found, and its log or the cause printed · 1 no red\n" +
+			"run for the target, or the run has not finished · 2 usage, fix the arguments ·\n" +
+			"3 GitHub API, network or IO failure · 130 interrupted. On 1, 2 and 3 one\n" +
 			"{\"error\":{\"code\",\"message\"}} object goes to stderr; stdout carries only the\n" +
 			"result. wait, flake and delta give 0 and 1 their own meaning, and wait adds\n" +
 			"124: each states its codes in its own --help.",
@@ -104,7 +108,7 @@ func newRootCmd() *cobra.Command {
 	f.StringVarP(&flagRepo, "repo", "R", "", "target repository as owner/repo (default: the git origin of the working dir)")
 	f.IntVar(&flagPR, "pr", 0, "inspect the latest failing run for this pull request number")
 	f.StringVar(&flagBranch, "branch", "", "inspect the latest failing run for this branch (default: the current branch)")
-	f.Int64Var(&flagRun, "run", 0, "inspect this specific workflow run id")
+	f.Int64Var(&flagRun, "run", 0, "inspect this workflow run id: a run that failed, was cancelled, timed out or could not start")
 	f.IntVar(&flagBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts")
 	f.IntVar(&flagContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
 	f.BoolVar(&flagNDJSON, "ndjson", false, "emit compact single-line JSON instead of pretty JSON")

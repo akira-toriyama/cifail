@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,16 +49,33 @@ type apiPull struct {
 	} `json:"head"`
 }
 
-// ResolveRun returns the target's newest failing run, and a core.CodeNoFailure error
-// when there is none.
+// ResolveRun returns the target's newest run that concluded `failure`, and a
+// core.CodeNoFailure error when there is none.
 func (c *Client) ResolveRun(ctx context.Context, t Target) (model.Run, error) {
+	return c.resolveRun(ctx, t, "failure")
+}
+
+// ResolveRedRun is ResolveRun, except that RunID may also name a run that was
+// cancelled, timed out or never started. It is for a caller that explains one run:
+// `flake` and `delta` look for a failed job to compare, and such a run can have none.
+func (c *Client) ResolveRedRun(ctx context.Context, t Target) (model.Run, error) {
+	return c.resolveRun(ctx, t, "failure", "cancelled", "timed_out", "startup_failure")
+}
+
+// resolveRun takes a run named by RunID when it concluded one of accepted. PR and Branch
+// always look for `failure`.
+func (c *Client) resolveRun(ctx context.Context, t Target, accepted ...string) (model.Run, error) {
 	switch {
 	case t.RunID != 0:
 		var r apiRun
 		if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/actions/runs/%d", t.RunID)), &r); err != nil {
 			return model.Run{}, err
 		}
-		if r.Conclusion != "failure" {
+		if r.Status != "completed" {
+			return toRun(r), core.NoFailuref("run %d has not finished (status=%q): `cifail wait --run %d -R %s/%s` waits for it and prints the verdict",
+				t.RunID, r.Status, t.RunID, c.Owner, c.Repo)
+		}
+		if !slices.Contains(accepted, r.Conclusion) {
 			return toRun(r), core.NoFailuref("run %d did not fail (conclusion=%q)", t.RunID, r.Conclusion)
 		}
 		return toRun(r), nil

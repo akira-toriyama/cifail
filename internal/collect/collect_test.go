@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,7 +44,7 @@ type fakeGH struct {
 	anns       map[int64][]model.Annotation
 }
 
-func (f fakeGH) ResolveRun(context.Context, gh.Target) (model.Run, error) { return f.run, nil }
+func (f fakeGH) ResolveRedRun(context.Context, gh.Target) (model.Run, error) { return f.run, nil }
 func (f fakeGH) FailedJobs(context.Context, int64) ([]gh.FailedJob, error) {
 	return f.failedJobs, nil
 }
@@ -207,19 +208,25 @@ func TestCollectJobLogRequestFails(t *testing.T) {
 	}
 }
 
-// The note of a run with no failing job names the cause. The cancelled case is
+// The note of a run with no failing job names the cause. "a job no runner picked up" is
 // cifail's own build run 49533515211 (2026-12-15), which the note used to call a
-// workflow-file syntax error.
+// workflow-file syntax error. The reasons of the cancelled runs are those of
+// akira-toriyama/facet run 51217970257 and denoland/deno run 51017307983.
 func TestCollectNoFailingJobNote(t *testing.T) {
 	notAcquired := []model.Annotation{
 		{Level: "notice", Message: "Due to capacity constraints, jobs may queue longer."},
 		{Level: "failure", Message: "The job was not acquired by Runner of type hosted even after multiple attempts"},
 	}
+	var matrix []gh.JobResult
+	for id := range int64(12) {
+		matrix = append(matrix, gh.JobResult{ID: id, Name: "t", Conclusion: "cancelled"})
+	}
 	for _, tc := range []struct {
-		name string
-		jobs []gh.JobResult
-		anns map[int64][]model.Annotation
-		want string
+		name       string
+		conclusion string // "" is failure
+		jobs       []gh.JobResult
+		anns       map[int64][]model.Annotation
+		want       string
 	}{
 		{
 			name: "no job at all",
@@ -241,9 +248,48 @@ func TestCollectNoFailingJobNote(t *testing.T) {
 			jobs: []gh.JobResult{{ID: 8, Name: "lint", Conclusion: "success"}},
 			want: "this run failed with no failing job; open html_url for details",
 		},
+		{
+			name:       "a run that could not start",
+			conclusion: "startup_failure",
+			want:       "this run failed without starting a job — usually a workflow-file syntax error; open html_url for details",
+		},
+		{
+			name:       "a run cancelled for a newer one",
+			conclusion: "cancelled",
+			jobs:       []gh.JobResult{{ID: 8, Name: "bite", Conclusion: "success"}, {ID: 9, Name: "build", Conclusion: "cancelled"}},
+			anns:       map[int64][]model.Annotation{9: {{Level: "failure", Message: "Canceling since a higher priority waiting request for build-1 exists"}}},
+			want:       `no job of this run failed: job "build" was cancelled (Canceling since a higher priority waiting request for build-1 exists)`,
+		},
+		{
+			name:       "a job over its time limit",
+			conclusion: "cancelled",
+			jobs:       []gh.JobResult{{ID: 9, Name: "test", Conclusion: "cancelled"}},
+			anns: map[int64][]model.Annotation{9: {
+				{Level: "failure", Message: "The job has exceeded the maximum execution time of 30m0s"},
+				{Level: "warning", Message: "Node.js 20 is deprecated."},
+				{Level: "failure", Message: "The operation was canceled."}}},
+			want: `no job of this run failed: job "test" was cancelled (The job has exceeded the maximum execution time of 30m0s)`,
+		},
+		{
+			name:       "a run cancelled before its first job",
+			conclusion: "cancelled",
+			want:       "this run was cancelled without starting a job; open html_url for details",
+		},
+		{
+			name:       "a run that timed out with no job to show for it",
+			conclusion: "timed_out",
+			jobs:       []gh.JobResult{{ID: 8, Name: "lint", Conclusion: "success"}},
+			want:       "this run timed out with no failing job; open html_url for details",
+		},
+		{
+			name:       "a cancelled matrix",
+			conclusion: "cancelled",
+			jobs:       matrix,
+			want:       "no job of this run failed: " + strings.Repeat(`job "t" was cancelled, `, 10) + "and 2 more",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := fakeGH{run: model.Run{ID: 1, Conclusion: "failure"}, allJobs: tc.jobs, anns: tc.anns}
+			f := fakeGH{run: model.Run{ID: 1, Conclusion: cmp.Or(tc.conclusion, "failure")}, allJobs: tc.jobs, anns: tc.anns}
 			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 			if err != nil {
 				t.Fatalf("collectFrom: %v", err)

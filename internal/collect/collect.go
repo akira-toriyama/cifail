@@ -16,7 +16,7 @@ import (
 
 // ghAPI lets the step-log fallbacks be tested without a network.
 type ghAPI interface {
-	ResolveRun(ctx context.Context, t gh.Target) (model.Run, error)
+	ResolveRedRun(ctx context.Context, t gh.Target) (model.Run, error)
 	FailedJobs(ctx context.Context, runID int64) ([]gh.FailedJob, error)
 	AllJobs(ctx context.Context, runID int64) ([]gh.JobResult, error)
 	FetchLogs(ctx context.Context, runID int64) (logArchive, error)
@@ -41,8 +41,9 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 	return a, nil
 }
 
-// Collect returns a core.CodeNoFailure error when the target has no failing run. A
-// failed run without a failing job is a result: its Note says why. A run whose logs
+// Collect returns a core.CodeNoFailure error when the target has no run that
+// gh.ResolveRedRun takes. A red run without a failed job is a result: its Note says why
+// it is red. A run whose logs
 // cannot be fetched is an error, because the logs are what the caller asked for.
 func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, false)
@@ -58,7 +59,7 @@ func CollectPartial(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.
 }
 
 func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, partial bool) (*model.Result, error) {
-	run, err := c.ResolveRun(ctx, t)
+	run, err := c.ResolveRedRun(ctx, t)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +72,7 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 	result := &model.Result{Run: run, Budget: model.Budget{LimitBytes: cfg.BudgetBytes}}
 
 	if len(failedJobs) == 0 {
-		if result.Note, err = noFailingJobNote(ctx, c, run.ID); err != nil {
+		if result.Note, err = noFailingJobNote(ctx, c, run); err != nil {
 			return nil, err
 		}
 		result.Jobs = []model.Job{}
@@ -232,21 +233,42 @@ func fillLogs(ctx context.Context, c ghAPI, archive logArchive, fj gh.FailedJob,
 	return fmt.Sprintf("job %q: its log could not be cut by the times of its steps: %s", fj.Name, strings.Join(uncut, ", ")), nil
 }
 
-// noFailingJobNote explains a run GitHub concluded as a failure although none of
-// its jobs failed. Two causes are known: the workflow file did not parse, so the
-// run has no job at all; or a hosted runner never picked a job up, which GitHub
-// records as a cancelled job and gives the reason only in the job's annotation.
-func noFailingJobNote(ctx context.Context, c ghAPI, runID int64) (string, error) {
-	jobs, err := c.AllJobs(ctx, runID)
+// maxCancelledJobs bounds the note of a run whose whole matrix was cancelled. Each job
+// it names costs a request for the reason.
+const maxCancelledJobs = 10
+
+// noFailingJobNote explains a red run none of whose jobs failed. Two causes are known.
+// The workflow file did not parse, so the run has no job at all. Or jobs were cancelled:
+// by a person, by a newer run, by their own time limit, or by GitHub when no hosted
+// runner picked them up. GitHub gives that reason only in the job's annotations, and the
+// first one of level failure holds it (measured 2026-12-23 on 40 cancelled jobs).
+func noFailingJobNote(ctx context.Context, c ghAPI, run model.Run) (string, error) {
+	jobs, err := c.AllJobs(ctx, run.ID)
 	if err != nil {
 		return "", err
 	}
+	ended := "failed"
+	switch run.Conclusion {
+	case "cancelled":
+		ended = "was cancelled"
+	case "timed_out":
+		ended = "timed out"
+	}
 	if len(jobs) == 0 {
-		return "this run failed without starting a job — usually a workflow-file syntax error; open html_url for details", nil
+		cause := ""
+		if ended == "failed" {
+			cause = " — usually a workflow-file syntax error"
+		}
+		return fmt.Sprintf("this run %s without starting a job%s; open html_url for details", ended, cause), nil
 	}
 	var cancelled []string
+	more := 0
 	for _, j := range jobs {
 		if j.Conclusion != "cancelled" {
+			continue
+		}
+		if len(cancelled) == maxCancelledJobs {
+			more++
 			continue
 		}
 		s := fmt.Sprintf("job %q was cancelled", j.Name)
@@ -263,8 +285,16 @@ func noFailingJobNote(ctx context.Context, c ghAPI, runID int64) (string, error)
 		return "", err
 	}
 	if len(cancelled) == 0 {
-		return "this run failed with no failing job; open html_url for details", nil
+		return fmt.Sprintf("this run %s with no failing job; open html_url for details", ended), nil
 	}
-	return fmt.Sprintf("no job of this run failed: %s; `gh run rerun %d --failed` runs the cancelled jobs again",
-		strings.Join(cancelled, ", "), runID), nil
+	note := "no job of this run failed: " + strings.Join(cancelled, ", ")
+	if more > 0 {
+		note += fmt.Sprintf(", and %d more", more)
+	}
+	// Not for a cancelled run: a person, a newer run or a time limit stopped it, and a
+	// rerun can be useless or end the same way.
+	if run.Conclusion == "failure" {
+		note += fmt.Sprintf("; `gh run rerun %d --failed` runs the cancelled jobs again", run.ID)
+	}
+	return note, nil
 }

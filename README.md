@@ -113,7 +113,9 @@ How cifail gets there:
 
 1. **Resolve** the target to a run: `--run <id>`, `--pr <n>`, `--branch <b>`, or
    (default) the current branch of the working directory. For a PR/branch it
-   picks the newest run whose conclusion is `failure`.
+   picks the newest run whose conclusion is `failure`. `--run` also takes a run
+   that was cancelled, timed out or could not start. When no job of the run
+   failed, `jobs` is empty and `note` gives the cause.
 2. **Find the failed steps** via `/actions/runs/{id}/jobs` (failed jobs → failed
    steps only).
 3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
