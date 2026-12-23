@@ -12,9 +12,9 @@ var ladderTiers = []*regexp.Regexp{
 	// 1: soft signals, kept only if nothing better competes.
 	regexp.MustCompile(`(?i)(\bwarning\b|\bdenied\b|\bdeprecated\b|\btimed?\s?out\b|\bskipped\b)`),
 
-	// 2: generic errors. `error` and `exception` take no \b in front, because languages
-	// put the kind there: `TypeError:`, `java.lang.NullPointerException:`.
-	regexp.MustCompile(`(?i)((error|exception)\b|\bERR!|\btraceback\b|\bassert(ion)?\b|\bfail(ed|ure|s)?\b|\bunexpected\b|\bnot ok\b)`),
+	// 2: generic errors, with the kind in front as in `TypeError:` or `runtime_error`. Not
+	// `werror` or `thiserror`: a flag or a package name takes budget from the real error.
+	regexp.MustCompile(`(?i)((\b|_)(error|exception)\b|(?-i:Error|Exception)\b|\bERR!|\btraceback\b|\bassert(ion)?\b|\bfail(ed|ure|s)?\b|\bunexpected\b|\bnot ok\b)`),
 
 	// 3: test and build failures.
 	regexp.MustCompile(`(?i)(--- FAIL|\bFAILED\b|✘|✗|\bcannot find\b|undefined[: ]|undefined (reference|symbol)|compilation (failed|error)|build (failed|error))`),

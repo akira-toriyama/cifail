@@ -55,6 +55,8 @@ func TestSeverity_ignoresBenignLines(t *testing.T) {
 		"Run actions/checkout@v4",
 		"go: downloading github.com/spf13/cobra v1.10.2",
 		"ok  \tgithub.com/akira-toriyama/cifail/internal/extract\t0.2s",
+		"  Compiling thiserror v2.0.17",
+		"    werror      : true",
 	}
 	for _, line := range benign {
 		if Severity(line) != 0 {
@@ -70,6 +72,7 @@ var decoratedErrors = []struct{ line, plain string }{
 	{"AssertionError: 1 != 2", "error: x"},
 	{"ValueError: invalid literal for int()", "error: x"},
 	{"java.lang.NullPointerException: boom", "exception: x"},
+	{"terminate called after throwing an instance of 'std::runtime_error'", "error: x"},
 	{"npm ERR! code ELIFECYCLE", "error: x"},
 	{"\x1b[0m\x1b[1m\x1b[38;5;9merror[E0308]\x1b[0m\x1b[1m: mismatched types\x1b[0m", "error[E0308]: mismatched types"},
 	{"\x1b[31mFAIL\x1b[0m src/a.test.ts", "FAIL src/a.test.ts"},
