@@ -111,7 +111,10 @@ func (c *Client) ResolveCommit(ctx context.Context, ref string) (string, error) 
 	return commit.SHA, nil
 }
 
+// latestFailure has the server filter by status, so that newer runs that did not fail
+// cannot fill the page and hide an older failure.
 func (c *Client) latestFailure(ctx context.Context, filter url.Values, desc string) (model.Run, error) {
+	filter.Set("status", "failure")
 	filter.Set("per_page", "30")
 	var list apiRunList
 	if err := c.getJSON(ctx, c.repoPath("/actions/runs?"+filter.Encode()), &list); err != nil {
