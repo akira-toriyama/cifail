@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
@@ -20,7 +21,8 @@ func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
 				{"number":1,"name":"vet","conclusion":"success"}]},
 			{"id":2,"name":"test","conclusion":"failure","html_url":"h2","steps":[
 				{"number":3,"name":"build","conclusion":"success"},
-				{"number":5,"name":"go test","conclusion":"failure"}]},
+				{"number":5,"name":"go test","conclusion":"failure","started_at":"2026-12-21T06:31:19Z","completed_at":"2026-12-21T06:31:26Z"},
+				{"number":6,"name":"report","conclusion":"failure","started_at":null,"completed_at":null}]},
 			{"id":3,"name":"deploy","conclusion":"failure","html_url":"h3","steps":[]}]}`)
 	}))
 	defer srv.Close()
@@ -32,11 +34,16 @@ func TestFailedJobsFiltersAndKeepsFailingSteps(t *testing.T) {
 	if len(failed) != 2 {
 		t.Fatalf("got %d failed jobs, want 2 (the success job dropped)", len(failed))
 	}
-	if failed[0].Name != "test" || len(failed[0].Steps) != 1 {
-		t.Fatalf("first failed job = %+v, want 'test' with one failing step", failed[0])
+	if failed[0].Name != "test" || len(failed[0].Steps) != 2 {
+		t.Fatalf("first failed job = %+v, want 'test' with its two failing steps", failed[0])
 	}
 	if s := failed[0].Steps[0]; s.Number != 5 || s.Name != "go test" {
 		t.Errorf("kept step = %+v, want the failing 'go test' step (number 5)", s)
+	} else if got := s.CompletedAt.Sub(s.StartedAt); got != 7*time.Second {
+		t.Errorf("step took %v, want the 7s between its times", got)
+	}
+	if s := failed[0].Steps[1]; !s.StartedAt.IsZero() || !s.CompletedAt.IsZero() {
+		t.Errorf("times of a step without them = %v, %v, want zero", s.StartedAt, s.CompletedAt)
 	}
 	if failed[1].Name != "deploy" || len(failed[1].Steps) != 0 {
 		t.Errorf("second failed job = %+v, want 'deploy' with no steps", failed[1])

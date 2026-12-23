@@ -177,8 +177,8 @@ func stepInputs(fj gh.FailedJob) []extract.StepInput {
 }
 
 // fillLogs gives each entry of stepInputs its log: the step's file in the archive, else
-// the job log. It never takes the log of another job. The note names a job that has no
-// log.
+// the step's part of the job log. It never takes the log of another job. The note names
+// the steps that did not get their own log.
 func fillLogs(ctx context.Context, c ghAPI, archive logArchive, fj gh.FailedJob, steps []extract.StepInput) (note string, err error) {
 	var noFile []int
 	for i := range steps {
@@ -212,12 +212,24 @@ func fillLogs(ctx context.Context, c ghAPI, archive logArchive, fj gh.FailedJob,
 		steps[0].Log = jobLog
 		return "", nil
 	}
-	// The whole job log goes to the last failed step only, or a large log would be
-	// repeated for every step.
-	if last := len(steps) - 1; noFile[len(noFile)-1] == last {
-		steps[last].Log = jobLog
+	var uncut []string
+	for _, i := range noFile {
+		if steps[i].Log, ok = cutStepLog(jobLog, fj.Steps[i].StartedAt, fj.Steps[i].CompletedAt); ok {
+			continue
+		}
+		// The whole job log goes to the last failed step only, or a large log would be
+		// repeated for every step.
+		got := "no excerpts"
+		if i == len(steps)-1 {
+			steps[i].Log = jobLog
+			got = "excerpts of the whole job log"
+		}
+		uncut = append(uncut, fmt.Sprintf("step %d %q has %s", steps[i].Number, steps[i].Name, got))
 	}
-	return "", nil
+	if len(uncut) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("job %q: its log could not be cut by the times of its steps: %s", fj.Name, strings.Join(uncut, ", ")), nil
 }
 
 // noFailingJobNote explains a run GitHub concluded as a failure although none of

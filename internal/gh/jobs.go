@@ -3,14 +3,17 @@ package gh
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
 type apiStep struct {
-	Number     int    `json:"number"`
-	Name       string `json:"name"`
-	Conclusion string `json:"conclusion"`
+	Number      int       `json:"number"`
+	Name        string    `json:"name"`
+	Conclusion  string    `json:"conclusion"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
 }
 
 type apiJob struct {
@@ -38,9 +41,13 @@ type FailedJob struct {
 	SharesLogName bool
 }
 
+// FailedStep has the times GitHub gives in whole seconds. A time it does not give is
+// zero.
 type FailedStep struct {
-	Number int
-	Name   string
+	Number      int
+	Name        string
+	StartedAt   time.Time
+	CompletedAt time.Time
 }
 
 // JobResult, unlike FailedJob, exists for passing jobs too. A job of the same name that
@@ -118,7 +125,8 @@ func (c *Client) FailedJobs(ctx context.Context, runID int64) ([]FailedJob, erro
 			SharesLogName: sameLogName[logName(j.Name)] > 1}
 		for _, s := range j.Steps {
 			if s.Conclusion == "failure" {
-				fj.Steps = append(fj.Steps, FailedStep{Number: s.Number, Name: s.Name})
+				fj.Steps = append(fj.Steps, FailedStep{Number: s.Number, Name: s.Name,
+					StartedAt: s.StartedAt, CompletedAt: s.CompletedAt})
 			}
 		}
 		failed = append(failed, fj)

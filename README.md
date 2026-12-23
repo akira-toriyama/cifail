@@ -118,10 +118,13 @@ How cifail gets there:
    steps only).
 3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
    supplementary since they're sparse.
-4. **Download the log archive once** and pull out each failed step's log (the
-   per-step file when present, else the whole job log). A job that is not in the
-   archive, or that shares its name with another job, has its log downloaded by
-   job id.
+4. **Download the log archive once** and take each failed step's own log from it:
+   the step's file, which GitHub keeps there for about an hour, else the lines of
+   the job log between the step's start and end. GitHub gives those times in whole
+   seconds, so lines of another step that ran in the same second can remain. A job
+   that is not in the archive, or that shares its name with another job, has its
+   log downloaded by job id. A failed step whose own log cannot be found is named
+   in `note`.
 5. **Extract within budget**: a severity ladder (`##[error]`, `--- FAIL`,
    `panic:`, `✘`, `error:`, …) finds the error lines; each is kept with context,
    the head and tail are anchored, and the budget is spent error-first and

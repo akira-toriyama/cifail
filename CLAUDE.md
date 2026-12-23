@@ -10,10 +10,11 @@ cifail は小さな Go の CLI で、GitHub Actions の run の **失敗した**
 cmd/cifail            → os.Exit(cli.Execute())
 internal/cli          → cobra adapter: flags, exit-code contract, JSON output,
                         and the text form of wait's verdict (waittext.go)
-internal/collect      → orchestrates gh → extract → model.Result
+internal/collect      → orchestrates gh → extract → model.Result; cuts a failed
+                        step out of the job log (steplog.go)
 internal/gh           → GitHub REST (reuses `gh auth token`); resolve run, jobs,
-                        annotations, log archive, runs-for-sha, all-jobs/attempt-
-                        jobs/branch-runs (for `flake`). IO lives here and ONLY here.
+                        annotations, log archive, job log, runs-for-sha, all-jobs/
+                        attempt-jobs/branch-runs (for `flake`). IO lives here and ONLY here.
 internal/wait         → PURE poll/aggregate/exit logic for the `wait` subcommand;
                         a gh Poller + a Clock are injected (no IO here). The
                         Poller owns the target — every run of a commit, or the
