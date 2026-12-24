@@ -244,9 +244,10 @@ and a word in the body decides whether the run passes:
 | a red one, a green one and a newest red one | `UNSTABLE`, and names the newest | exit `1`, and names the newest |
 | the same, while the green one is re-run | not read | exit `1` after 4 seconds, without waiting for the re-run |
 
-Not measured: a commit that is the head of two pull requests or of two branches.
-Of the runs that one event started of one workflow for both, `wait` counts only
-the newest, as prq does.
+Two pull requests with one head commit share the newest run, on GitHub too: with
+[a red `probe`](https://github.com/akira-toriyama/glyph-livefire/pull/266) and
+[a newer green one](https://github.com/akira-toriyama/glyph-livefire/pull/267),
+prq read `CLEAN` for both. Not measured: one commit on two branches.
 
 The run list GitHub returns for a commit can lag behind the commit's check
 suites: a queued run can be missing from it while every listed run is green. So

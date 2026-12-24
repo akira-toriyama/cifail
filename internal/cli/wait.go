@@ -45,7 +45,8 @@ func newWaitCmd() *cobra.Command {
 			"from before a label was added or the title was edited, is not waited for and\n" +
 			"cannot turn the verdict red. A note gives the number left out. Newest is by\n" +
 			"run id, so re-running an older run does not make it count again: to wait on\n" +
-			"such a run, name it with --run <id>.\n\n" +
+			"such a run, name it with --run <id>. GitHub lists a new run a few seconds\n" +
+			"after the label or the edit: a wait that starts sooner judges by the older.\n\n" +
 			"The verdict is text: line 1 is the conclusion, then one block per run that\n" +
 			"failed or has not finished, then one line per other conclusion naming its\n" +
 			"runs. --json and --ndjson print the same verdict as JSON.\n\n" +
