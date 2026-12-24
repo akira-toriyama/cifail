@@ -486,7 +486,7 @@ func TestSuiteErrorPropagates(t *testing.T) {
 	}
 }
 
-// from says what started a run: see current.
+// from says what started a run: see current.Of.
 func from(r RunState, workflow int64, event string) RunState {
 	r.WorkflowID, r.Event = workflow, event
 	return r

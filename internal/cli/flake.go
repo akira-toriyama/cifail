@@ -32,6 +32,9 @@ func newFlakeCmd() *cobra.Command {
 			"run, or on a sibling run of the same head sha (same workflow + event). Absent\n" +
 			"that proof the verdict is insufficient_evidence, and the branch base rate is\n" +
 			"reported for calibration but never escalates the verdict.\n\n" +
+			"--pr judges the run that `cifail --pr` takes. When a newer run of the same\n" +
+			"workflow and event has replaced the failed one, there is none: the exit code is\n" +
+			"1, and the error names the failed run, which you can pass as the run-id.\n\n" +
 			"Both verdicts exit 0 — branch on the JSON `verdict` field. 1 means the target\n" +
 			"run was not red / not found, 2 usage, 3 API/IO.",
 		Example: "  # judge a specific red run\n" +

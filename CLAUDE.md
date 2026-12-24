@@ -26,14 +26,17 @@ internal/delta        → PURE input-delta between a failing run and the last
                         green run of the same workflow+branch; cli gathers an
                         Evidence snapshot (all IO), Build reasons over it.
                         Zero-commit pivot + Set-up-job parsing live here.
+internal/current      → PURE rule for which runs of one commit count (a newer run of the
+                        same workflow+event replaces an older one). gh (`--pr`) and
+                        wait both call it.
 internal/extract      → PURE budget algorithm + severity ladder (no IO)
 internal/model        → JSON output shapes (dependency-free)
 internal/core         → exit-code contract + structured Error
 internal/version      → build version/commit/date (ldflags-injected)
 ```
 
-- `internal/extract` と `internal/model` は純粋で、依存を持たない。予算のロジックをネットワークなしで unit test
-  できるように、そのまま保つ。
+- `internal/extract`、`internal/current`、`internal/model` は純粋で、依存を持たない。予算のロジックをネットワーク
+  なしで unit test できるように、そのまま保つ。
 - GitHub の IO はすべて `internal/gh` を通す。`cli` から API を呼ばない。
 
 ## exit code の契約（安定。script と agent がこれで分岐する）
@@ -48,8 +51,13 @@ object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`d
 書く理由が、呼び出し側の求めた答えである。`cancelled` の run では、落ちた job があっても、止められた job の理由を
 `note` に書く。ほかの job が止められると落ちる gate の job（dotfiles の `ci-gate`、glyph の `mutations`）の log には、
 その理由が無い。`flake` と `delta` は、落ちた job を比べるので、`failure` の run だけを受ける
-（`gh.ResolveRun`）。`--pr` と `--branch` は、どのコマンドでも `failure` の run だけを探す。まだ終わっていない run は `1` で、
-message が `cifail wait --run <id>` を示す。`124` は返さない。それは `wait` だけの code である。
+（`gh.ResolveRun`）。まだ終わっていない run は `1` で、message が `cifail wait --run <id>` を示す。`124` は返さない。
+それは `wait` だけの code である。
+
+`--pr` と `--branch` は、どのコマンドでも `failure` の run だけを探す。`--pr` は、head commit の run のうち `wait` が
+数えるもの（`internal/current`）から選ぶ。同じ pull request について `wait` や prq と食い違わないためである。
+`--branch` は、履歴の中の最後の失敗を探し、その後に緑になったかどうかを見ない。`internal/current` で外すと、答えは
+「無い」ではなく、もっと古い失敗になる。
 
 `wait` subcommand は、基本の code に `124` を足す（呼び出し時間か deadline のうちに run が終わらなかった。conclusion が
 `pending`=再実行 と `timed_out` を区別する）。`wait` での `1` は、CI の run が赤になったこと（failure/cancelled）を
@@ -79,7 +87,7 @@ exit `0` で返さない。GitHub に log が無い job（archive に無く、id
 ほかの app の suite は、いつまでも queued のままのことがある。
 
 `wait` は、1 つの commit の run のうち、workflow の id と event が同じ run を、id の最も大きい 1 つだけで判定する
-（`wait.current`）。label や title の編集は、同じ commit で workflow をもう一度走らせ、GitHub は古い run も持ち
+（`internal/current`）。label や title の編集は、同じ commit で workflow をもう一度走らせ、GitHub は古い run も持ち
 続ける。GitHub の merge の判定と prq（`internal/synth` の `current`）は、新しい run だけを見る。どの run を同じものと
 見るかは prq と同じにしてあり、変えるときは prq と一緒に変える。外した run の check suite は「一覧に run の無い
 suite」ではないので、`withUnlisted` には外す前の一覧を渡す。

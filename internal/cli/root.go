@@ -66,10 +66,17 @@ func newRootCmd() *cobra.Command {
 			"instead of the ~130 KB `gh run view --log-failed` dump.\n\n" +
 			"With no target flags it inspects the current branch of the repo in the working\n" +
 			"directory, reusing your `gh` CLI authentication.\n\n" +
-			"A PR or a branch resolves to its newest run that concluded failure. --run also\n" +
-			"takes a run that concluded cancelled, timed_out or startup_failure. A run that\n" +
-			"has not finished is not read, even when a job of it has failed: the error names\n" +
-			"the `cifail wait` command for it.\n\n" +
+			"Which run it takes:\n" +
+			"  --pr      the newest failed run on the head commit, out of the runs that\n" +
+			"            `cifail wait` counts: of the runs that one event started of one\n" +
+			"            workflow, only the newest. When a newer run has replaced the failed\n" +
+			"            one, the exit code is 1 and the error names the failed run.\n" +
+			"  --branch  the newest failed run in the branch's history, also when a newer run\n" +
+			"            passed, on the same commit or a later one\n" +
+			"  --run     that run, when it concluded failure, cancelled, timed_out or\n" +
+			"            startup_failure\n" +
+			"A run that has not finished is not read, even when a job of it has failed. For\n" +
+			"--run, the error names the `cifail wait` command for it.\n\n" +
 			"Which command to run:\n" +
 			"  cifail         a run is red: print the log of its failed steps, cut to a byte budget\n" +
 			"  cifail wait    a commit was pushed: block until its runs finish, then print a verdict\n" +
@@ -107,8 +114,8 @@ func newRootCmd() *cobra.Command {
 
 	f := root.Flags()
 	f.StringVarP(&flagRepo, "repo", "R", "", "target repository as owner/repo (default: the git origin of the working dir)")
-	f.IntVar(&flagPR, "pr", 0, "inspect the latest failing run for this pull request number")
-	f.StringVar(&flagBranch, "branch", "", "inspect the latest failing run for this branch (default: the current branch)")
+	f.IntVar(&flagPR, "pr", 0, "inspect the newest failing run that counts on the head commit of this pull request number")
+	f.StringVar(&flagBranch, "branch", "", "inspect the newest failing run in the history of this branch (default: the current branch)")
 	f.Int64Var(&flagRun, "run", 0, "inspect this workflow run id: a run that failed, was cancelled, timed out or could not start")
 	f.IntVar(&flagBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts")
 	f.IntVar(&flagContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
