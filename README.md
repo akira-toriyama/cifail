@@ -212,6 +212,42 @@ note: ci: no log excerpts: GitHub no longer has the logs of run 42 (410 Gone)
 
 A bare `cifail` exits `3` for the same run, because the log is all it was asked for.
 
+`wait` judges a workflow by its newest run on the commit. Of the runs that one
+event started of one workflow, only the one with the highest run id counts. A
+commit keeps every run it ever had: when a label or an edit of the pull request
+starts a workflow again on the same commit, the older run stays in the list with
+its conclusion. So does a run that the next one cancelled. `wait` does not wait
+for an older run, and an older run does not make the verdict red. The note gives
+the number of runs left out:
+
+```console
+$ cifail wait --pr 42
+success · 3 runs · 190s · 1c27b08
+success: ci, lint, review-gate
+note: 1 older run(s) of this commit are left out: a newer run of the same workflow and event replaced each
+```
+
+GitHub decides a merge by the same runs, and so does
+[prq](https://github.com/akira-toriyama/prq). prq's
+[design doc](https://github.com/akira-toriyama/prq/blob/main/docs/design.md)
+holds the measurement of GitHub under "Which checks count". `wait` takes the rule
+from prq, so that the two agree about one commit. Both were read on 2026-12-24 on
+[glyph-livefire#265](https://github.com/akira-toriyama/glyph-livefire/pull/265).
+Its `probe` workflow runs again each time the body of the pull request is edited,
+and a word in the body decides whether the run passes:
+
+| The runs of `probe` on the one commit | prq's `state` | `cifail wait` |
+|---|---|---|
+| one, red | `UNSTABLE` | exit `1` |
+| an older red one and a newer one that is queued | not read | waits 54 seconds for the newer one, then exit `0` |
+| an older red one and a newer green one | `CLEAN` | exit `0` |
+| a red one, a green one and a newest red one | `UNSTABLE`, and names the newest | exit `1`, and names the newest |
+| the same, while the green one is re-run | not read | exit `1` after 4 seconds, without waiting for the re-run |
+
+Not measured: a commit that is the head of two pull requests or of two branches.
+Of the runs that one event started of one workflow for both, `wait` counts only
+the newest, as prq does.
+
 The run list GitHub returns for a commit can lag behind the commit's check
 suites: a queued run can be missing from it while every listed run is green. So
 before `wait` reports a list with nothing left to wait for, it reads the

@@ -40,6 +40,12 @@ func newWaitCmd() *cobra.Command {
 			"(a run failed or was cancelled), 124 not-concluded (the conclusion says\n" +
 			"pending=re-run or timed_out), 2 usage, 3 API/IO. The verdict goes to stdout\n" +
 			"on 0, 1 and 124; on 2 and 3 the error object goes to stderr.\n\n" +
+			"Of the runs that one event started of one workflow on the commit, only the\n" +
+			"newest counts, as when GitHub decides a merge. An older one, such as the run\n" +
+			"from before a label was added or the title was edited, is not waited for and\n" +
+			"cannot turn the verdict red. A note gives the number left out. Newest is by\n" +
+			"run id, so re-running an older run does not make it count again: to wait on\n" +
+			"such a run, name it with --run <id>.\n\n" +
 			"The verdict is text: line 1 is the conclusion, then one block per run that\n" +
 			"failed or has not finished, then one line per other conclusion naming its\n" +
 			"runs. --json and --ndjson print the same verdict as JSON.\n\n" +
@@ -221,8 +227,8 @@ func (p *waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
 	}
 	states := make([]wait.RunState, len(runs))
 	for i, r := range runs {
-		states[i] = wait.RunState{ID: r.ID, CheckSuiteID: r.CheckSuiteID, Name: r.Name, Status: r.Status,
-			Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
+		states[i] = wait.RunState{ID: r.ID, WorkflowID: r.WorkflowID, CheckSuiteID: r.CheckSuiteID, Name: r.Name,
+			Status: r.Status, Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
 	}
 	return states, nil
 }
