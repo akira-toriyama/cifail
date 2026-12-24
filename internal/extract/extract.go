@@ -123,6 +123,14 @@ func extractLines(step StepInput, lines []string, budget int, cfg Config) StepOu
 	lines = cutLongLines(lines, budget)
 	bytesOf := func(i int) int { return len(lines[i]) + 1 } // +1 for the newline
 
+	// The ends are the first and the last line with text: blank lines there do not show
+	// how the step started or ended.
+	first := max(slices.IndexFunc(lines, hasText), 0)
+	end := n
+	for end > first && !hasText(lines[end-1]) {
+		end--
+	}
+
 	keep := make([]bool, n)
 	cat := make([]int, n)
 	used := 0
@@ -151,10 +159,10 @@ func extractLines(step StepInput, lines []string, budget int, cfg Config) StepOu
 	if len(blocks) > 0 {
 		add(blocks[0].peak, catMatch)
 	}
-	for i := 0; i < floor; i++ {
+	for i := first; i < first+floor; i++ {
 		add(i, catHead)
 	}
-	for i := n - floor; i < n; i++ {
+	for i := end - floor; i < end; i++ {
 		add(i, catTail)
 	}
 
@@ -168,19 +176,18 @@ func extractLines(step StepInput, lines []string, budget int, cfg Config) StepOu
 	}
 
 	// 3) What is left widens both ends.
-	for i := floor; i < head; i++ {
+	for i := first + floor; i < first+head; i++ {
 		add(i, catHead)
 	}
-	for i := n - tail; i < n-floor; i++ {
+	for i := end - tail; i < end-floor; i++ {
 		add(i, catTail)
 	}
 
 	out.Excerpts = compose(lines, keep, cat)
-	out.UsedBytes = used
-	for _, k := range keep {
-		if !k {
-			out.OmittedLines++
-		}
+	out.OmittedLines = n
+	for _, e := range out.Excerpts {
+		out.UsedBytes += sizeOf(e.Lines)
+		out.OmittedLines -= len(e.Lines)
 	}
 	return out
 }
@@ -243,6 +250,8 @@ func matchBlocks(lines []string, context int) []block {
 	return blocks
 }
 
+// compose leaves out a run of blank lines only. A blank line costs one byte, so it still
+// fits when the error next to it does not, and without that error it shows nothing.
 func compose(lines []string, keep []bool, cat []int) []model.Excerpt {
 	excerpts := make([]model.Excerpt, 0) // non-nil so a fully-omitted step serializes [] not null
 	i := 0
@@ -261,6 +270,9 @@ func compose(lines []string, keep []bool, cat []int) []model.Excerpt {
 			}
 			i++
 		}
+		if !slices.ContainsFunc(runLines, hasText) {
+			continue
+		}
 		excerpts = append(excerpts, model.Excerpt{
 			StartLine: start + 1,
 			Reason:    reasonName(runCat),
@@ -268,6 +280,11 @@ func compose(lines []string, keep []bool, cat []int) []model.Excerpt {
 		})
 	}
 	return excerpts
+}
+
+// hasText is false for a line that shows nothing, such as one that only resets a color.
+func hasText(line string) bool {
+	return strings.TrimSpace(ansiCSI.ReplaceAllString(line, "")) != ""
 }
 
 func reasonName(c int) string {

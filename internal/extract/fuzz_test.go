@@ -17,6 +17,7 @@ func FuzzExtract(f *testing.F) {
 	f.Add([]byte(""), 0, 0, 0)
 	f.Add([]byte("no trailing newline"), 8192, 3, 1)
 	f.Add([]byte("\n\n\n"), 4, 1, 2)
+	f.Add([]byte(strings.Repeat("\n", 40)+"text\n"+strings.Repeat("\n", 40)), 64, 3, 1)
 	f.Add([]byte("panic: nil deref\ngoroutine 1\n"), 40, 5, 3)
 	f.Add([]byte("##[error]"+strings.Repeat("漢", 200)+"\n"+strings.Repeat("error: x\n", 100)), 300, 3, 4)
 
@@ -67,6 +68,9 @@ func checkStep(t *testing.T, lines []string, o StepOutput, share int) {
 		if len(e.Lines) == 0 {
 			t.Fatalf("empty excerpt block at StartLine %d", e.StartLine)
 		}
+		if e.Reason != "full" && !showsText(e.Lines) {
+			t.Fatalf("the excerpt at StartLine %d has only blank lines", e.StartLine)
+		}
 		for i, ln := range e.Lines {
 			keptBytes += len(ln) + 1
 			if whole := lines[e.StartLine-1+i]; ln != whole && (len(ln) >= len(whole) || !strings.Contains(ln, " bytes omitted ...]")) {
@@ -82,11 +86,11 @@ func checkStep(t *testing.T, lines []string, o StepOutput, share int) {
 	if o.UsedBytes != keptBytes {
 		t.Fatalf("UsedBytes %d != summed kept bytes %d", o.UsedBytes, keptBytes)
 	}
-	if share < minShare || n == 0 {
+	if share < minShare || !showsText(lines) {
 		return
 	}
 	if kept == 0 {
-		t.Fatalf("a step of %d lines kept none with a share of %d bytes", n, share)
+		t.Fatalf("a step of %d lines, some with text, kept none with a share of %d bytes", n, share)
 	}
 	hasError := slices.ContainsFunc(lines, func(l string) bool { return Severity(l) > 0 })
 	showsError := slices.ContainsFunc(o.Excerpts, func(e model.Excerpt) bool { return e.Reason == "match" || e.Reason == "full" })

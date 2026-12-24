@@ -267,6 +267,54 @@ func TestExtractStep_strongestErrorGoesBeforeTheFloor(t *testing.T) {
 	}
 }
 
+func showsText(lines []string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool {
+		return strings.TrimSpace(ansiCSI.ReplaceAllString(l, "")) != ""
+	})
+}
+
+// The shape of glyph run 50962523938: more error lines than the budget holds, each with
+// a blank line or a color reset next to it, which still fits when the error does not.
+func TestExtractStep_keepsNoExcerptOfBlankLinesOnly(t *testing.T) {
+	var b strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&b, "error: row %d %s\n%s\n", i, strings.Repeat("x", 80), []string{"", "  ", "\x1b[0m"}[i%3])
+		b.WriteString(strings.Repeat("a line of output that is too long for the end of the budget\n", 8))
+	}
+	b.WriteString("##[error]Process completed with exit code 1.\n")
+	out := ExtractStep(StepInput{Log: b.String()}, 1280, Default())
+
+	kept, errors := 0, 0
+	for _, e := range out.Excerpts {
+		kept += len(e.Lines)
+		if !showsText(e.Lines) {
+			t.Errorf("the excerpt at line %d has no text: %q", e.StartLine, e.Lines)
+		}
+		for _, l := range e.Lines {
+			if Severity(l) > 0 {
+				errors++
+			}
+		}
+	}
+	if errors < 5 {
+		t.Errorf("kept %d error lines, want at least 5: %+v", errors, out.Excerpts)
+	}
+	if total := len(splitLog(b.String())); kept+out.OmittedLines != total {
+		t.Errorf("kept %d and omitted %d of %d lines", kept, out.OmittedLines, total)
+	}
+}
+
+func TestExtractStep_endsAreTheFirstAndTheLastText(t *testing.T) {
+	blank := strings.Repeat("\n", 30)
+	log := blank + "the start\n" + strings.Repeat("filler line of output\n", 100) + "the end\n" + blank
+	got := linesOf(ExtractStep(StepInput{Log: log}, 400, Default()))
+	for _, want := range []string{"the start", "the end"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("lost %q behind the blank lines: %q", want, got)
+		}
+	}
+}
+
 func TestCutMiddle_neverSplitsACharacter(t *testing.T) {
 	line := strings.Repeat("aé漢😀", 50)
 	for room := range len(line) {
