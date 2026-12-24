@@ -198,18 +198,18 @@ When the call ends before the runs do, the block of a run that has not finished
 names each of its jobs that has not finished, with the status of the job:
 
 ```console
-$ cifail wait --sha 926f1ec -R akira-toriyama/glyph-livefire --max-block 15s
-pending · 2 runs · 706s · 926f1ec
-queued: probe-unfinished (push) https://github.com/akira-toriyama/glyph-livefire/actions/runs/51595384228
-  job "never" queued
+$ cifail wait --sha 70aa40d -R akira-toriyama/glyph-livefire --max-block 1m
+pending · 2 runs · 115s · 70aa40d
+queued: probe-unfinished (push) https://github.com/akira-toriyama/glyph-livefire/actions/runs/51602277809
   job "slow" in_progress
+  job "never" queued
 success: probe-green
 note: more jobs can be left than the unfinished ones named here: GitHub lists a job that waits for another through `needs` only after that one has finished
 next: not finished within this call; run the same command again to keep waiting
 ```
 
 This is
-[run 51595384228](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51595384228)
+[run 51602277809](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51602277809)
 of glyph-livefire, read on 2026-12-24. Its workflow has four jobs: `slow` was
 running, no runner takes `never`, `done` had finished, and `after` waits for
 `never` through `needs`. GitHub did not list `after`, so `wait` could not name
@@ -398,6 +398,15 @@ the test moves. On 2026-12-24, on
 of glyph-livefire, which has a job that no runner takes, a call without
 `--max-block` returned `pending` after 542 seconds, and a call with
 `--max-block 11m` after 661.
+
+The least `--max-block` is one minute. `wait` gives a commit that long to list
+its first run before it reports that the commit has none (`no_runs`, exit `0`),
+and it counts the minute from the start of the call. So a shorter call could
+never report `no_runs`, however often it is run again. On 2026-12-24, on a
+commit of cifail that has no run (`9e2b56a`, the first commit of pull request
+103), a call with `--max-block 1m` returned `no_runs` after 61 seconds.
+`TestACallShorterThanTheStartupGraceNeverSaysNoRuns` runs a call of one minute
+and a call that is one second shorter.
 
 The targets, the flags and the exit codes: `cifail wait --help`.
 

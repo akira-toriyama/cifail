@@ -75,6 +75,19 @@ func TestRunWaitRejectsBadFlags(t *testing.T) {
 	}
 }
 
+// A call shorter than the startup grace never prints no_runs: two calls with
+// `--max-block 15s` both printed `pending · 0 runs` for a commit of cifail that has no
+// run (9e2b56a, 2026-12-24). So the flag takes no less, and the error names the least.
+func TestMaxBlockUnderTheStartupGraceIsRefused(t *testing.T) {
+	withWaitFlags(t)
+	waitMaxBlock = wait.DefaultStartupGrace - time.Second
+	err := runWait(nil, nil)
+	var ce *core.Error
+	if !errors.As(err, &ce) || ce.Code != core.CodeUsage || !strings.Contains(ce.Msg, "--max-block must be at least 1m0s, got 59s") {
+		t.Fatalf("want a usage error that names the least value, got %v", err)
+	}
+}
+
 func TestRunWaitRejectsTwoTargets(t *testing.T) {
 	cases := []struct {
 		name string
@@ -695,6 +708,7 @@ func TestMaxBlockEndsTheCall(t *testing.T) {
 	if got, want := newWaitCmd().Flags().Lookup("max-block").DefValue, wait.DefaultMaxBlock.String(); got != want {
 		t.Errorf("the default of --max-block is %s, want %s", got, want)
 	}
+	withStartupGrace(t, 0)
 	f := &fakeGitHub{answers: map[string][]answer{runPath: {runIs("in_progress", "")}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -745,6 +759,7 @@ func TestWaitThatEndsPendingNamesTheUnfinishedJobs(t *testing.T) {
 			old := jobsTimeout
 			jobsTimeout = 5 * time.Millisecond
 			t.Cleanup(func() { jobsTimeout = old })
+			withStartupGrace(t, 0)
 			f := &fakeGitHub{
 				answers: map[string][]answer{runPath: {runIs("in_progress", "")}, jobsPath: {tc.jobs}},
 				hang:    map[string]bool{jobsPath: tc.hang},
@@ -828,6 +843,15 @@ func TestWaitJudgesAWorkflowByItsNewestRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withStartupGrace lets a test end a call with a --max-block of milliseconds, which is
+// under the least value the flag takes.
+func withStartupGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := startupGrace
+	startupGrace = d
+	t.Cleanup(func() { startupGrace = old })
 }
 
 func withWaitFlags(t *testing.T) {

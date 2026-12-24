@@ -64,7 +64,10 @@ func newWaitCmd() *cobra.Command {
 			"command again to resume (elapsed is measured from the run's start, so it\n" +
 			"stays accurate across re-runs). The default is under the 10m after which an\n" +
 			"agent's shell kills a command. Give a longer --max-block only where the\n" +
-			"caller lets a command run that long: a call that is killed prints no verdict.\n\n" +
+			"caller lets a command run that long: a call that is killed prints no verdict.\n" +
+			"The least --max-block is 1m. That is how long wait gives a commit to list\n" +
+			"its first run before it prints conclusion=no_runs, counted from the start of\n" +
+			"the call: a shorter call could not print it, however often it is run again.\n\n" +
 			"--timeout is the deadline of the runs, not of the call. It counts from the\n" +
 			"start of the earliest run that has not finished, so calling wait again does\n" +
 			"not extend it. When that run has been going for 10m, --timeout 9m does not\n" +
@@ -100,7 +103,7 @@ func newWaitCmd() *cobra.Command {
 	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
 	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
 	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline, counted from the start of the earliest unfinished run, not from this call")
-	f.DurationVar(&waitMaxBlock, "max-block", wait.DefaultMaxBlock, "how long this one call waits before it prints conclusion=pending and exits 124")
+	f.DurationVar(&waitMaxBlock, "max-block", wait.DefaultMaxBlock, "how long this one call waits before it prints conclusion=pending and exits 124, at least 1m")
 	f.DurationVar(&waitInterval, "interval", 0, "pause between polls (default: 10s, then 30s once the runs are 2m old and 1m once they are 10m old)")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
@@ -119,6 +122,11 @@ func waitArgs(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// startupGrace is how long a commit gets to list its first run before wait says that it
+// has none, counted from the start of the call. It is also the least --max-block: a
+// call that ends sooner never says so, and the call after it counts from zero again.
+var startupGrace = wait.DefaultStartupGrace
+
 func runWait(cmd *cobra.Command, args []string) error {
 	if waitBudget <= 0 {
 		return core.Usagef("--budget-bytes must be positive, got %d", waitBudget)
@@ -129,8 +137,9 @@ func runWait(cmd *cobra.Command, args []string) error {
 	if waitTimeout <= 0 {
 		return core.Usagef("--timeout must be positive, got %s", waitTimeout)
 	}
-	if waitMaxBlock <= 0 {
-		return core.Usagef("--max-block must be positive, got %s", waitMaxBlock)
+	if waitMaxBlock < startupGrace {
+		return core.Usagef("--max-block must be at least %s, got %s: wait gives a commit that long to list its first run "+
+			"before it reports no_runs, and a shorter call never could", startupGrace, waitMaxBlock)
 	}
 	if waitInterval < 0 {
 		return core.Usagef("--interval must not be negative, got %s", waitInterval)
@@ -164,7 +173,7 @@ func runWait(cmd *cobra.Command, args []string) error {
 
 	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun}, realClock{}, wait.Options{
 		Timeout: waitTimeout, Interval: waitInterval,
-		MaxBlock: waitMaxBlock, StartupGrace: wait.DefaultStartupGrace,
+		MaxBlock: waitMaxBlock, StartupGrace: startupGrace,
 	})
 	if err != nil {
 		return interruptOr(ctx, err)

@@ -1397,6 +1397,33 @@ func TestMaxBlockIsHowLongOneCallWaits(t *testing.T) {
 	}
 }
 
+// The least `--max-block` is the startup grace. A call that long says that a commit has
+// no runs. A shorter one ends pending, and so does the same call run again, because each
+// call counts the grace from its own start: two calls with `--max-block 15s` both printed
+// `pending · 0 runs` for a commit of cifail that has no run (9e2b56a, 2026-12-24).
+func TestACallShorterThanTheStartupGraceNeverSaysNoRuns(t *testing.T) {
+	grace := opts().StartupGrace
+	for _, tc := range []struct {
+		maxBlock   time.Duration
+		conclusion string
+	}{
+		{grace, "no_runs"},
+		{grace - time.Second, "pending"},
+	} {
+		t.Run(tc.maxBlock.String(), func(t *testing.T) {
+			o := opts()
+			o.Interval, o.MaxBlock = 0, tc.maxBlock
+			v, err := Run(context.Background(), &fakePoller{polls: [][]RunState{{}}}, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion {
+				t.Errorf("conclusion = %q, want %q", v.Conclusion, tc.conclusion)
+			}
+		})
+	}
+}
+
 // With the default ceiling a reset 50 minutes away ends the call (see
 // TestRateLimitOutlastsTheCall). A longer ceiling sleeps until the reset and polls on.
 func TestALongerMaxBlockSleepsThroughARateLimit(t *testing.T) {

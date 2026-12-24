@@ -82,6 +82,10 @@ envelope は無い）。
 返すための値である。長く待てる呼び出し側だけが `--max-block` を延ばす。`--timeout` の意味は変えない。
 `--timeout 120m` を付けて、9 分ごとに返る呼び出しを打ち直す使い方がある。
 
+`--max-block` の下限は、`cli` の `startupGrace`（1 分）である。`wait` が `no_runs` を返すまでに待つ時間と同じ値で、
+呼び出しの開始から数える。呼び出しがそれより短いと、run の無い commit に `no_runs` を返せず、打ち直しても毎回
+`pending` で終わる。測定は README の「`cifail wait`」にある。
+
 `wait` は、終わらないまま返るとき（`pending` と `timed_out`。どちらも `state.pending` を通る）に、終わっていない run の
 job を 1 回だけ聞く（`Poller.Jobs`）。run ごとに request が 1 つ増えるので、poll のたびには聞かない。この request は
 呼び出しの上限の後に出る。既定の上限から shell が切るまでは 1 分なので、`cli` の `jobsTimeout` が全体を 10 秒で切る。
