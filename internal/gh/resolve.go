@@ -2,6 +2,7 @@ package gh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -43,9 +44,14 @@ type apiRunList struct {
 }
 
 type apiPull struct {
-	Head struct {
+	State string `json:"state"`
+	Head  struct {
 		SHA string `json:"sha"`
 		Ref string `json:"ref"`
+		// Repo is nil when the fork the pull request came from was deleted.
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 }
 
@@ -95,6 +101,10 @@ func (c *Client) resolveRun(ctx context.Context, t Target, accepted ...string) (
 	}
 }
 
+// PullHeadSHA asks the branch of an open pull request for its tip, because the head.sha of
+// the pull request lags a push: it named the commit before for 0.6 to 1.3 seconds after 13
+// of 13 pushes, while the branch named the new commit at once (cifail#94, 2026-12-24). The
+// branch of a closed pull request says nothing about it: it can move on or be deleted.
 func (c *Client) PullHeadSHA(ctx context.Context, pr int) (string, error) {
 	var p apiPull
 	if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/pulls/%d", pr)), &p); err != nil {
@@ -103,21 +113,47 @@ func (c *Client) PullHeadSHA(ctx context.Context, pr int) (string, error) {
 	if p.Head.SHA == "" {
 		return "", core.APIf("PR #%d has no head SHA", pr)
 	}
-	return p.Head.SHA, nil
+	if p.State != "open" || p.Head.Repo == nil {
+		return p.Head.SHA, nil
+	}
+	var branch struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	status, err := c.getJSONStatus(ctx, "/repos/"+p.Head.Repo.FullName+"/git/ref/heads/"+escapeRef(p.Head.Ref), &branch)
+	if err != nil {
+		_, limited := errors.AsType[*core.RateLimitError](err)
+		if !limited && (status == http.StatusNotFound || status == http.StatusForbidden) {
+			// The branch was deleted, or the token cannot read the fork.
+			return p.Head.SHA, nil
+		}
+		return "", err
+	}
+	if branch.Object.SHA == "" {
+		return "", core.APIf("branch %q of PR #%d has no sha", p.Head.Ref, pr)
+	}
+	return branch.Object.SHA, nil
+}
+
+// escapeRef escapes each segment of a ref and keeps its slashes, which the API reads as
+// part of the path.
+func escapeRef(ref string) string {
+	segs := strings.Split(ref, "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segs, "/")
 }
 
 // ResolveCommit accepts whatever the commits API does (a short sha, a branch, a tag).
 // A ref GitHub does not know is bad input and not an API failure: it answers 422 for
 // an unknown or ambiguous sha and 404 for an unknown branch.
 func (c *Client) ResolveCommit(ctx context.Context, ref string) (string, error) {
-	segs := strings.Split(ref, "/")
-	for i, seg := range segs {
-		segs[i] = url.PathEscape(seg)
-	}
 	var commit struct {
 		SHA string `json:"sha"`
 	}
-	status, err := c.getJSONStatus(ctx, c.repoPath("/commits/"+strings.Join(segs, "/")), &commit)
+	status, err := c.getJSONStatus(ctx, c.repoPath("/commits/"+escapeRef(ref)), &commit)
 	if status == http.StatusNotFound || status == http.StatusUnprocessableEntity {
 		return "", core.Usagef("%q does not name a commit in %s/%s", ref, c.Owner, c.Repo)
 	}

@@ -240,7 +240,8 @@ func TestRealClockSleepCancels(t *testing.T) {
 }
 
 // fakeGitHub answers the requests a command makes about o/r, by the path after
-// /repos/o/r, with the scripted answers in order. The last one repeats.
+// /repos/o/r and the head_sha asked for, with the scripted answers in order. The last
+// one repeats.
 type fakeGitHub struct {
 	answers map[string][]answer
 	calls   map[string]int
@@ -253,6 +254,9 @@ type answer struct {
 
 func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	path := strings.TrimPrefix(r.URL.Path, "/repos/o/r")
+	if sha := r.URL.Query().Get("head_sha"); sha != "" {
+		path += "?head_sha=" + sha
+	}
 	w := httptest.NewRecorder()
 	if script := f.answers[path]; len(script) > 0 {
 		a := script[min(f.calls[path], len(script)-1)]
@@ -385,6 +389,33 @@ func TestWaitGivesUpOnTheAPI(t *testing.T) {
 				t.Errorf("asked %d times, want %d", got, tc.asked)
 			}
 		})
+	}
+}
+
+// Right after a push, `wait --pr` printed the red verdict of the commit before it
+// (dotfiles#530, 2026-12-23).
+func TestPRFollowsAPushTheAPIHasNotSeen(t *testing.T) {
+	const before, pushed = "1111111aaaa", "2222222bbbb"
+	runOf := func(id int, conclusion, sha string) string {
+		return fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":%d,"name":"ci","status":"completed","conclusion":%q,"head_sha":%q}]}`,
+			id, conclusion, sha)
+	}
+	f := &fakeGitHub{answers: map[string][]answer{
+		"/pulls/9":                             {{200, `{"state":"open","head":{"sha":"` + before + `","ref":"wo/x","repo":{"full_name":"o/r"}}}`}},
+		"/git/ref/heads/wo/x":                  {{200, `{"object":{"sha":"` + pushed + `"}}`}},
+		"/actions/runs?head_sha=" + before:     {{200, runOf(7, "failure", before)}},
+		"/actions/runs?head_sha=" + pushed:     {{200, runOf(8, "success", pushed)}},
+		"/commits/" + pushed + "/check-suites": {{200, `{"total_count":0,"check_suites":[]}`}},
+	}}
+
+	stdout, err := runCifail(t, f, "wait", "-R", "o/r", "--pr", "9", "--interval", "1ms")
+	if err != nil || !strings.HasPrefix(stdout, "success · 1 run · ") || !strings.Contains(stdout, " · 2222222\n") {
+		t.Errorf("wait --pr: err = %v, stdout = %q, want the green verdict of 2222222", err, stdout)
+	}
+
+	stdout, err = runCifail(t, f, "-R", "o/r", "--pr", "9")
+	if code := core.ExitCode(err); code != int(core.CodeNoFailure) || stdout != "" {
+		t.Errorf("cifail --pr: exit = %d (%v), stdout = %q, want 1 and nothing: the failure is of the commit before", code, err, stdout)
 	}
 }
 
