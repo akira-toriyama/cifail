@@ -144,6 +144,10 @@ embeds each failing step's budgeted excerpts.
 `--run` is the handle for a run its head sha does not single out: a dispatched
 run or a rerun shares the sha with runs that finished earlier.
 
+`--pr` can follow a push at once. For about a second after the push, GitHub's
+pull request API still names the commit before it as the head (measured
+2026-12-24), so cifail asks an open pull request's branch for its newest commit.
+
 The verdict is text. Line 1 is the conclusion, the run count, the seconds since
 the first run started, and the short sha. A run that failed or has not finished
 gets a block with its URL; every other run is named on one line per conclusion
