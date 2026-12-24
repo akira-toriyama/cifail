@@ -2,6 +2,7 @@ package gh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -210,6 +211,89 @@ func TestPullHeadSHA(t *testing.T) {
 	sha, err := testClient(srv).PullHeadSHA(context.Background(), 9)
 	if err != nil || sha != "feedface" {
 		t.Fatalf("PullHeadSHA = (%q, %v), want feedface", sha, err)
+	}
+}
+
+// For about a second after a push, the pulls API names the commit before it.
+func TestPullHeadSHAReadsTheBranch(t *testing.T) {
+	const (
+		open   = `{"state":"open","head":{"sha":"before","ref":"wo/a b","repo":{"full_name":"o/r"}}}`
+		fork   = `{"state":"open","head":{"sha":"before","ref":"wo/a#b","repo":{"full_name":"f/r2"}}}`
+		closed = `{"state":"closed","head":{"sha":"before","ref":"wo/a b","repo":{"full_name":"o/r"}}}`
+		gone   = `{"state":"open","head":{"sha":"before","ref":"wo/a b","repo":null}}`
+		pushed = `{"object":{"sha":"pushed"}}`
+		own    = "/repos/o/r/git/ref/heads/wo/a%20b"
+	)
+	for _, tc := range []struct {
+		name, pull string
+		status     int
+		body       string
+		want       string
+		wantAsked  string // "" = the branch is not asked for
+	}{
+		{"open", open, 200, pushed, "pushed", own},
+		{"open, from a fork", fork, 200, pushed, "pushed", "/repos/f/r2/git/ref/heads/wo/a%23b"},
+		{"closed", closed, 200, pushed, "before", ""},
+		{"the fork is gone", gone, 200, pushed, "before", ""},
+		{"the branch is gone", open, 404, `{"message":"Not Found"}`, "before", own},
+		{"the fork cannot be read", open, 403, `{"message":"Resource not accessible"}`, "before", own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := ""
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/o/r/pulls/9" {
+					_, _ = io.WriteString(w, tc.pull)
+					return
+				}
+				asked = r.URL.EscapedPath()
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			sha, err := testClient(srv).PullHeadSHA(context.Background(), 9)
+			if err != nil || sha != tc.want {
+				t.Errorf("PullHeadSHA = (%q, %v), want %q", sha, err, tc.want)
+			}
+			if asked != tc.wantAsked {
+				t.Errorf("asked for the branch at %q, want %q", asked, tc.wantAsked)
+			}
+		})
+	}
+}
+
+// Both errors make `wait` ask again. The head.sha at hand could be the commit before the
+// push, so it does not stand in for the branch. GitHub also answers 403 for a rate limit.
+func TestPullHeadSHAKeepsAnErrorThatPasses(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		limited bool
+	}{
+		{"a rate limit", 403, true},
+		{"a server error", 502, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/o/r/pulls/9" {
+					_, _ = io.WriteString(w, `{"state":"open","head":{"sha":"before","ref":"b","repo":{"full_name":"o/r"}}}`)
+					return
+				}
+				if tc.limited {
+					w.Header().Set("X-RateLimit-Remaining", "0")
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			sha, err := testClient(srv).PullHeadSHA(context.Background(), 9)
+			_, limited := errors.AsType[*core.RateLimitError](err)
+			_, transient := errors.AsType[*core.TransientError](err)
+			if sha != "" || limited != tc.limited || transient == tc.limited {
+				t.Errorf("PullHeadSHA = (%q, %v), want no sha and a rate limit (%v) or a transient error (%v)",
+					sha, err, tc.limited, !tc.limited)
+			}
+		})
 	}
 }
 
