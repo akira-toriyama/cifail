@@ -79,7 +79,7 @@ type Clock interface {
 }
 
 type Options struct {
-	Timeout      time.Duration // overall deadline, from the earliest run's start
+	Timeout      time.Duration // overall deadline, from the start of the earliest unfinished run
 	Interval     time.Duration // pause between polls; zero picks it by pollInterval
 	MaxBlock     time.Duration // per-invocation ceiling (shell-safety); returns pending
 	StartupGrace time.Duration

@@ -58,6 +58,11 @@ func newWaitCmd() *cobra.Command {
 			"still running it prints conclusion=pending and exits 124 — re-run the same\n" +
 			"command to resume (elapsed is measured from the run's start, so it stays\n" +
 			"accurate across re-runs).\n\n" +
+			"--timeout counts from the start of the earliest run that has not finished, not\n" +
+			"from this call, so calling wait again does not extend the deadline. When that\n" +
+			"run has been going for 10m, --timeout 9m does not wait: wait polls once, prints\n" +
+			"conclusion=timed_out and exits 124. To keep waiting, give a --timeout longer\n" +
+			"than that run has been going.\n\n" +
 			"A GitHub rate limit does not end the wait: it sleeps until the reset, and a\n" +
 			"verdict printed before then says when that is. Nor does a poll that fails on\n" +
 			"a 5xx answer, a lost connection or a timeout: wait polls again, and exits 3\n" +
@@ -83,7 +88,7 @@ func newWaitCmd() *cobra.Command {
 	f.StringVar(&waitSHA, "sha", "", "commit to wait on: a full or short sha, a branch or a tag (default: HEAD of the working dir)")
 	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
 	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
-	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline for the runs to finish")
+	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline, counted from the start of the earliest unfinished run, not from this call")
 	f.DurationVar(&waitInterval, "interval", 0, "pause between polls (default: 10s, then 30s once the runs are 2m old and 1m once they are 10m old)")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
