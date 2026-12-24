@@ -83,25 +83,52 @@ func TestResolveRunFindsFailureBehindAPageOfOtherRuns(t *testing.T) {
 // `cifail wait --pr` called the same commit green (glyph-livefire pull request 247,
 // 2026-12-24). `--branch` asks for the last failure in the history, so it keeps such a run.
 func TestResolveRunByPRTakesOnlyARunThatCounts(t *testing.T) {
-	const gate, ci = 100, 200
+	const gate, ci, lint = 100, 200, 300
 	list := func(runs ...apiRun) []apiRun { return runs }
 	done := func(id, workflow int64, event, conclusion string) apiRun {
 		return apiRun{ID: id, WorkflowID: workflow, Event: event, Status: "completed", Conclusion: conclusion}
 	}
-	const replaced = "no failing run found for PR #9: run 1 failed, but a newer run of the same workflow and event replaced it"
+	going := func(id, workflow int64, status string) apiRun {
+		return apiRun{ID: id, WorkflowID: workflow, Event: "pull_request", Status: status}
+	}
+	const (
+		none     = "no failing run found for PR #9"
+		replaced = none + ": run 1 failed, but a newer run of the same workflow and event replaced it: run 2 "
+		wait     = "not all runs have finished: `cifail wait --pr 9 -R o/r` waits for the rest and prints the verdict"
+	)
 	for _, tc := range []struct {
 		name   string
 		runs   []apiRun // the newest first, as the API returns them
 		pr     int64    // the run --pr takes; 0 = none
 		miss   string   // the message when it takes none
-		branch int64    // the run --branch takes
+		branch int64    // the run --branch takes; 0 = none
 	}{
 		{"an older red run, a newer green one",
-			list(done(2, gate, "pull_request", "success"), done(1, gate, "pull_request", "failure")), 0, replaced, 1},
+			list(done(2, gate, "pull_request", "success"), done(1, gate, "pull_request", "failure")), 0, replaced + `(conclusion="success")`, 1},
 		{"an older red run, a newer one that has not finished",
-			list(apiRun{ID: 2, WorkflowID: gate, Event: "pull_request", Status: "queued"}, done(1, gate, "pull_request", "failure")), 0, replaced, 1},
+			list(going(2, gate, "queued"), done(1, gate, "pull_request", "failure")), 0, replaced + `(status="queued"); ` + wait, 1},
 		{"an older red run, a newer cancelled one",
-			list(done(2, gate, "pull_request", "cancelled"), done(1, gate, "pull_request", "failure")), 0, replaced, 1},
+			list(done(2, gate, "pull_request", "cancelled"), done(1, gate, "pull_request", "failure")), 0,
+			replaced + `(conclusion="cancelled"); ` + "`cifail --run 2 -R o/r` prints why run 2 concluded cancelled", 1},
+		{"an older red run, a newer one that `cifail --run` does not take",
+			list(done(2, gate, "pull_request", "action_required"), done(1, gate, "pull_request", "failure")), 0,
+			replaced + `(conclusion="action_required")`, 1},
+		{"an older red run, a newer green one, and an unfinished run of another workflow",
+			list(going(3, ci, "in_progress"), done(2, gate, "pull_request", "success"), done(1, gate, "pull_request", "failure")), 0,
+			replaced + `(conclusion="success"); ` + wait, 1},
+		{"no red run, and two that have not finished",
+			list(going(3, ci, "in_progress"), going(2, gate, "queued"), done(1, gate, "pull_request", "success")), 0, none + ": " + wait, 0},
+		{"a cancelled run",
+			list(done(2, ci, "pull_request", "success"), done(1, gate, "pull_request", "cancelled")), 0,
+			none + ": `cifail --run 1 -R o/r` prints why run 1 concluded cancelled", 0},
+		{"a cancelled run that a newer green one replaced",
+			list(done(2, gate, "pull_request", "success"), done(1, gate, "pull_request", "cancelled")), 0, none, 0},
+		{"a run that timed out, one that could not start, and one that has not finished",
+			list(going(3, lint, "queued"), done(2, ci, "pull_request", "timed_out"), done(1, gate, "pull_request", "startup_failure")), 0,
+			none + ": `cifail --run 2 -R o/r` prints why run 2 concluded timed_out; " +
+				"`cifail --run 1 -R o/r` prints why run 1 concluded startup_failure; " + wait, 0},
+		{"only green runs",
+			list(done(2, ci, "pull_request", "success"), done(1, gate, "pull_request", "skipped")), 0, none, 0},
 		{"an older green run, a newer red one",
 			list(done(2, gate, "pull_request", "failure"), done(1, gate, "pull_request", "success")), 2, "", 2},
 		{"a red run on each side of a green one",
@@ -131,7 +158,7 @@ func TestResolveRunByPRTakesOnlyARunThatCounts(t *testing.T) {
 			for name, resolve := range map[string]func(context.Context, Target) (model.Run, error){
 				"ResolveRun": c.ResolveRun, "ResolveRedRun": c.ResolveRedRun,
 			} {
-				if run, err := resolve(context.Background(), Target{Branch: "feature"}); err != nil || run.ID != tc.branch {
+				if run, err := resolve(context.Background(), Target{Branch: "feature"}); (err != nil) != (tc.branch == 0) || run.ID != tc.branch {
 					t.Errorf("%s by branch = (run %d, %v), want run %d", name, run.ID, err, tc.branch)
 				}
 				run, err := resolve(context.Background(), Target{PR: 9})

@@ -67,8 +67,11 @@ func (c *Client) ResolveRun(ctx context.Context, t Target) (model.Run, error) {
 // cancelled, timed out or never started. It is for a caller that explains one run:
 // `flake` and `delta` look for a failed job to compare, and such a run can have none.
 func (c *Client) ResolveRedRun(ctx context.Context, t Target) (model.Run, error) {
-	return c.resolveRun(ctx, t, "failure", "cancelled", "timed_out", "startup_failure")
+	return c.resolveRun(ctx, t, redConclusions...)
 }
+
+// redConclusions are the conclusions that `cifail --run` explains.
+var redConclusions = []string{"failure", "cancelled", "timed_out", "startup_failure"}
 
 // resolveRun takes a run named by RunID when it concluded one of accepted. A run it turns
 // down comes next to the soft miss: a core.UnfinishedRunError for one that has not
@@ -185,10 +188,45 @@ func (c *Client) countedFailure(ctx context.Context, pr int) (model.Run, error) 
 	if i := slices.IndexFunc(counted, runFailed); i >= 0 {
 		return toRun(counted[i]), nil
 	}
+	return model.Run{}, c.noCountedFailure(pr, runs, counted)
+}
+
+// noCountedFailure is the soft miss for a pull request without a failed run that counts.
+// It names the commands that go further: such a pull request can have runs that have not
+// finished, and `wait` calls it red for a run that was cancelled or timed out.
+func (c *Client) noCountedFailure(pr int, runs, counted []apiRun) *core.Error {
+	var facts []string
 	if i := slices.IndexFunc(runs, runFailed); i >= 0 {
-		return model.Run{}, core.NoFailuref("no failing run found for PR #%d: run %d failed, but a newer run of the same workflow and event replaced it", pr, runs[i].ID)
+		// The run does not count, so a run that counts has replaced it.
+		newer := counted[slices.IndexFunc(counted, func(r apiRun) bool {
+			return r.WorkflowID == runs[i].WorkflowID && r.Event == runs[i].Event
+		})]
+		state := fmt.Sprintf("conclusion=%q", newer.Conclusion)
+		if newer.Status != "completed" {
+			state = fmt.Sprintf("status=%q", newer.Status)
+		}
+		facts = append(facts, fmt.Sprintf("run %d failed, but a newer run of the same workflow and event replaced it: run %d (%s)",
+			runs[i].ID, newer.ID, state))
 	}
-	return model.Run{}, core.NoFailuref("no failing run found for PR #%d", pr)
+	unfinished := false
+	for _, r := range counted {
+		switch {
+		case r.Status != "completed":
+			unfinished = true
+		case slices.Contains(redConclusions, r.Conclusion):
+			facts = append(facts, fmt.Sprintf("`cifail --run %d -R %s/%s` prints why run %d concluded %s",
+				r.ID, c.Owner, c.Repo, r.ID, r.Conclusion))
+		}
+	}
+	if unfinished {
+		facts = append(facts, fmt.Sprintf("not all runs have finished: `cifail wait --pr %d -R %s/%s` waits for the rest and prints the verdict",
+			pr, c.Owner, c.Repo))
+	}
+	msg := fmt.Sprintf("no failing run found for PR #%d", pr)
+	if len(facts) > 0 {
+		msg += ": " + strings.Join(facts, "; ")
+	}
+	return core.NoFailuref("%s", msg)
 }
 
 // latestFailure returns the newest failed run in the history of a branch, whatever ran
