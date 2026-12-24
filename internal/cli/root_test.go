@@ -163,7 +163,43 @@ func TestRunFlagReadsTheFailedJobsOfAnUnfinishedRun(t *testing.T) {
 	}
 }
 
-func TestRunFlagNamesWaitForAnUnfinishedRunWithoutAFailedJob(t *testing.T) {
+// A job over its time limit ends cancelled, and prq names `cifail --run` for a cancelled
+// check as it does for a failed one. The answer used to be exit 1 until the last job of
+// the run had finished. The run is glyph-livefire run 51613153338 (2026-12-25), where
+// that job waited for a runner.
+func TestRunFlagGivesTheReasonOfACancelledJobOfAnUnfinishedRun(t *testing.T) {
+	f := &fakeGitHub{answers: map[string][]answer{
+		runPath: {runIs("queued", "")},
+		runPath + "/jobs": {{200, `{"total_count":2,"jobs":[
+			{"id":8,"name":"queued","status":"queued","conclusion":null},
+			{"id":9,"name":"slow","status":"completed","conclusion":"cancelled"}]}`}},
+		"/check-runs/9/annotations": {{200, `[
+			{"annotation_level":"failure","message":"The job has exceeded the maximum execution time of 1m0s"},
+			{"annotation_level":"failure","message":"The operation was canceled."}]`}},
+	}}
+	stdout, err := runCifail(t, f, "--run", "7", "-R", "o/r")
+	if err != nil {
+		t.Fatalf("err = %v, want exit 0", err)
+	}
+	var res model.Result
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("stdout is not a result: %v\n%s", err, stdout)
+	}
+	if res.Run.Status != "queued" || res.Run.Conclusion != "" || !strings.Contains(stdout, `"jobs": []`) {
+		t.Errorf("stdout is not the queued run with no jobs:\n%s", stdout)
+	}
+	want := "run 7 has not finished (status=\"queued\"): `cifail wait --run 7 -R o/r` waits for it and prints the verdict; " +
+		"no job of it has failed so far, and 1 of the 2 jobs listed so far has not finished; " +
+		`job "slow" was cancelled (The job has exceeded the maximum execution time of 1m0s)`
+	if res.Note != want {
+		t.Errorf("note:\n got %s\nwant %s", res.Note, want)
+	}
+	if got := f.calls[logsPath]; got != 0 {
+		t.Errorf("asked for the archive %d times, want 0: GitHub has none until the run ends", got)
+	}
+}
+
+func TestRunFlagNamesWaitForAnUnfinishedRunWithoutAFailedOrCancelledJob(t *testing.T) {
 	f := &fakeGitHub{answers: map[string][]answer{
 		runPath:           {runIs("in_progress", "")},
 		runPath + "/jobs": {{200, `{"total_count":1,"jobs":[{"id":9,"name":"build","status":"in_progress","conclusion":null}]}`}},

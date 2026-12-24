@@ -124,15 +124,18 @@ How cifail gets there:
    - `--branch` picks the newest run whose conclusion is `failure` in the history
      of the branch, also when a newer run passed.
    - `--run` also takes a run that was cancelled, timed out or could not start,
-     and a run that has not finished once a job of it has failed. The log of
-     that job is complete while another job still waits for a runner, and
+     and a run that has not finished once a job of it has failed or was
+     cancelled. While another job still waits for a runner, the log of a failed
+     job is complete, and GitHub gives the reason of a cancelled one.
      [prq](https://github.com/akira-toriyama/prq) names `cifail --run` for a
-     failed check of such a run.
+     failed or cancelled check of such a run.
 
    When no job of the run failed, `jobs` is empty and `note` gives the cause. The
    `note` of a cancelled run names its cancelled jobs with GitHub's reason, also
    when a job failed. The log of a gate job, which fails because another job was
-   cancelled, does not hold that reason.
+   cancelled, does not hold that reason. The `note` of a run that has not
+   finished names its cancelled jobs whether or not a job has failed: such a run
+   has no conclusion yet to go by.
 2. **Find the failed steps** via `/actions/runs/{id}/jobs` (failed jobs → failed
    steps only).
 3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
@@ -157,6 +160,19 @@ has finished. Both were measured on 2026-12-24 on two runs of glyph-livefire,
 [51541689350](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51541689350)
 and
 [51541689490](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51541689490).
+
+A job that runs past its `timeout-minutes` concludes `cancelled`, and its run
+goes on while another job waits for a runner. This was measured on 2026-12-25 on
+three runs of glyph-livefire. In
+[51613153338](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51613153338),
+where no job had failed, and in
+[51613153333](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51613153333),
+where a gate job failed 9 seconds after the cancellation, the `note` held
+GitHub's reason within 4 seconds of the cancellation.
+[51613153353](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51613153353)
+had the job over its time limit and the gate job, and no job that waited for a
+runner. It concluded `cancelled`, so the `note` of the finished run names the
+cancelled job too.
 
 ## `cifail wait` — block until CI concludes
 

@@ -41,10 +41,10 @@ internal/version      → build version/commit/date (ldflags-injected)
 
 ## exit code の契約（安定。script と agent がこれで分岐する）
 
-基本の code（`0` 取り出した · `1` 赤い run が無いか、終わっておらず落ちた job も無い · `2` 使い方 · `3` API/IO ·
-`130` 中断）と stderr の error object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`delta` は、それぞれの
-`--help` で自分の code を述べる。定義は `internal/core/errors.go` にある。code を変えるときは、それを述べる help の
-文も一緒に変える。下の段落は、各コマンドが結果をその code に対応させる理由を持つ。
+基本の code（`0` 取り出した · `1` 赤い run が無いか、終わっておらず落ちた job も `cancelled` の job も無い ·
+`2` 使い方 · `3` API/IO · `130` 中断）と stderr の error object は、`cifail --help` がユーザーに述べる。`wait`、
+`flake`、`delta` は、それぞれの `--help` で自分の code を述べる。定義は `internal/core/errors.go` にある。code を
+変えるときは、それを述べる help の文も一緒に変える。下の段落は、各コマンドが結果をその code に対応させる理由を持つ。
 
 素の `cifail --run` は、conclusion が `failure`・`cancelled`・`timed_out`・`startup_failure` の run に `0` を返す
 （`gh.ResolveRedRun`）。prq は、この 4 つの check に `cifail --run <id>` を示す。落ちた job が無い run では、`note` に
@@ -54,13 +54,23 @@ internal/version      → build version/commit/date (ldflags-injected)
 （`gh.ResolveRun`）。この 2 つは、まだ終わっていない run に `1` を返し、message が `cifail wait --run <id>` を示す。
 `124` は返さない。それは `wait` だけの code である。
 
-素の `cifail --run` は、まだ終わっていない run でも、落ちた job があれば `0` を返し、その job だけを出す。prq は、
-run が終わる前でも、落ちた check に `cifail --run <id>` を示す。落ちた job がまだ無ければ、`flake` や `delta` と同じ
-message で `1` を返す。`gh` は、終わっていない run を `core.UnfinishedRunError` で返し、`collect.Collect` がそれを
-受けて job を見る。終わっていない run の log の archive は 404 なので、落ちた job の log は job の id で取る。`note` の
-終わっていない job の数は、GitHub が一覧に出している job を数えたものである。`needs` でほかの job を待つ job は、
-その job が終わるまで一覧に出ない（どちらも 2026-12-24 に glyph-livefire の run 51541689350 と 51541689490 で
-測定）。
+素の `cifail --run` は、まだ終わっていない run でも、落ちた job か `cancelled` の job があれば `0` を返す。出すのは、
+落ちた job と、`note` に書く `cancelled` の job の理由である。prq は、run が終わる前でも、落ちた check と
+`CANCELLED` の check に `cifail --run <id>` を示す。時間切れ（`timeout-minutes`）の job は `cancelled` で終わる。
+どちらの job もまだ無ければ、`flake` や `delta` と同じ message で `1` を返す。`gh` は、終わっていない run を
+`core.UnfinishedRunError` で返し、`collect.Collect` がそれを受けて job を見る。終わっていない run の log の archive は
+404 なので、落ちた job の log は job の id で取る。`note` の終わっていない job の数は、GitHub が一覧に出している job を
+数えたものである。`needs` でほかの job を待つ job は、その job が終わるまで一覧に出ない（どちらも 2026-12-24 に
+glyph-livefire の run 51541689350 と 51541689490 で測定）。
+
+終わっていない run では、落ちた job があっても、`cancelled` の job の理由を `note` に書く。終わった run で書くのは
+conclusion が `cancelled` のときだけだが、終わっていない run には、見分けに使う conclusion がまだ無い。prq は、ほかの
+check がどうであっても `CANCELLED` の check にこのコマンドを示すので、理由を出さなければ、run が終わるまで答えが
+無い。時間切れの job と、そのせいで落ちた gate の job だけの run は、`cancelled` で終わった。だから、run が終わった
+後の `note` も同じ理由を書く（2026-12-25 に glyph-livefire で測定。終わっていない run は 51613153333、同じ 2 つの
+job で終わった run は 51613153353）。増える request は、名指しする job ごとの 1 つ（`maxCancelledJobs` まで）と、
+落ちた job が無い run で `cancelled` の job を探すために job の一覧を読む 1 つである。落ちた job がある run では、
+一覧は `note` の数のためにすでに読んでいる。
 
 終わっていない run を読むのは `--run` だけである。`--pr` がそれを選ぶには、終わっていない run ごとに job を聞く
 ことになり、落ちた check の run の id は prq がすでに示している。`--branch` は、server が `status=failure` で絞った

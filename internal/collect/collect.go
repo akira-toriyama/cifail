@@ -47,9 +47,10 @@ func (g ghAdapter) FetchLogs(ctx context.Context, runID int64) (logArchive, erro
 // the caller asked for.
 //
 // A run that gh.ResolveRedRun turns down because it has not finished is a result too,
-// once a job of it has failed: the jobs that have failed so far, and a Note that says
-// the run goes on. The log of a failed job is complete while another job of the run
-// still waits for a runner.
+// once a job of it has failed or was cancelled: the jobs that have failed so far, and a
+// Note that says the run goes on and why each cancelled job was stopped. The log of a
+// failed job is complete, and GitHub gives the reason of a cancelled one, while another
+// job of the run still waits for a runner.
 func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, false)
 }
@@ -126,12 +127,24 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 
 	result := &model.Result{Run: run, Budget: model.Budget{LimitBytes: cfg.BudgetBytes}}
 
-	if len(failedJobs) == 0 {
-		if unfinished != nil {
-			return nil, unfinished
-		}
-		if result.Note, err = noFailingJobNote(ctx, c, run); err != nil {
+	// cancelled is the last part of the note: the jobs that were stopped, with the reason.
+	var goesOn, cancelled string
+	if unfinished != nil {
+		if goesOn, cancelled, err = unfinishedNotes(ctx, c, run, unfinished, len(failedJobs) > 0); err != nil {
 			return nil, err
+		}
+	}
+
+	if len(failedJobs) == 0 {
+		switch {
+		case unfinished == nil:
+			if result.Note, err = noFailingJobNote(ctx, c, run); err != nil {
+				return nil, err
+			}
+		case cancelled == "":
+			return nil, unfinished
+		default:
+			result.Note = goesOn + "; " + cancelled
 		}
 		result.Jobs = []model.Job{}
 		return result, nil
@@ -159,11 +172,7 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 	var archive logArchive = noArchive{}
 	fetched := true
 	if unfinished != nil {
-		note, err := unfinishedNote(ctx, c, run, unfinished)
-		if err != nil {
-			return nil, err
-		}
-		notes = append(notes, note)
+		notes = append(notes, goesOn)
 	} else if archive, err = c.FetchLogs(ctx, run.ID); err != nil {
 		fetched = false
 		if err := goOn(err, "no log excerpts: "); err != nil {
@@ -206,13 +215,12 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 		if err != nil {
 			return nil, err
 		}
-		cancelled, err := cancelledJobs(ctx, c, all)
-		if err != nil {
+		if cancelled, err = cancelledJobs(ctx, c, all); err != nil {
 			return nil, err
 		}
-		if cancelled != "" {
-			notes = append(notes, cancelled)
-		}
+	}
+	if cancelled != "" {
+		notes = append(notes, cancelled)
 	}
 	result.Note = strings.Join(notes, "; ")
 
@@ -324,14 +332,25 @@ type noArchive struct{}
 func (noArchive) JobLog(string) (string, bool)       { return "", false }
 func (noArchive) StepLog(string, int) (string, bool) { return "", false }
 
-// unfinishedNote says that the run goes on, which command waits for it, and how many of
-// its jobs are still to finish. More jobs than that can be left: GitHub lists a job that
-// waits for another through `needs` only after that one has finished (measured
-// 2026-12-24 on glyph-livefire run 51541689490, whose list grew from 2 jobs to 3).
-func unfinishedNote(ctx context.Context, c ghAPI, run model.Run, unfinished error) (string, error) {
+// unfinishedNotes gives the two parts of the note of a run that has not finished.
+//
+// goesOn says that the run goes on, which command waits for it, and how many of its jobs
+// are still to finish. More jobs than that can be left: GitHub lists a job that waits for
+// another through `needs` only after that one has finished (measured 2026-12-24 on
+// glyph-livefire run 51541689490, whose list grew from 2 jobs to 3).
+//
+// cancelled names the cancelled jobs (see cancelledJobs), also next to a failed job. A
+// finished run gets them next to a failed job only when it concluded cancelled, and this
+// run has no conclusion to go by. prq names `cifail --run` for a cancelled check whatever
+// the other checks are, so without the reason that check has no answer until the run
+// ends.
+func unfinishedNotes(ctx context.Context, c ghAPI, run model.Run, unfinished error, failed bool) (goesOn, cancelled string, err error) {
 	jobs, err := c.AllJobs(ctx, run.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if cancelled, err = cancelledJobs(ctx, c, jobs); err != nil {
+		return "", "", err
 	}
 	left := 0
 	for _, j := range jobs {
@@ -343,8 +362,12 @@ func unfinishedNote(ctx context.Context, c ghAPI, run model.Run, unfinished erro
 	if left == 1 {
 		verb = "has"
 	}
-	return fmt.Sprintf("%s; the jobs here are those that have failed so far, and %d of the %d jobs listed so far %s not finished",
-		oneLine(unfinished), left, len(jobs), verb), nil
+	shown := "no job of it has failed so far"
+	if failed {
+		shown = "the jobs here are those that have failed so far"
+	}
+	return fmt.Sprintf("%s; %s, and %d of the %d jobs listed so far %s not finished",
+		oneLine(unfinished), shown, left, len(jobs), verb), cancelled, nil
 }
 
 // maxCancelledJobs bounds the note of a run whose whole matrix was cancelled. Each job

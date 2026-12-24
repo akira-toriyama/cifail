@@ -409,12 +409,71 @@ func TestCollectReadsTheFailedJobsOfAnUnfinishedRun(t *testing.T) {
 	}
 }
 
-func TestCollectLeavesAnUnfinishedRunWithoutAFailedJobToItsError(t *testing.T) {
+// A job over its time limit ends cancelled while another job of its run still waits for a
+// runner, and prq names `cifail --run` for its check. The answer used to wait for the end
+// of the run: exit 1 when no job had failed, and the log of a failed job without the
+// reason when one had (glyph-livefire runs 51613153338 and 51613153333, 2026-12-25).
+func TestCollectNamesTheCancelledJobsOfAnUnfinishedRun(t *testing.T) {
+	unfinished := &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished: `cifail wait --run 1` waits for it")}
+	waiting := gh.JobResult{ID: 7, Name: "queued", Status: "queued"}
+	slow := gh.JobResult{ID: 8, Name: "slow", Status: "completed", Conclusion: "cancelled"}
+	const reason = `job "slow" was cancelled (The job has exceeded the maximum execution time of 1m0s)`
+	for _, tc := range []struct {
+		name   string
+		failed []gh.FailedJob
+		jobs   []gh.JobResult
+		want   string
+	}{
+		{
+			name: "no job has failed",
+			jobs: []gh.JobResult{waiting, slow},
+			want: "run 1 has not finished: `cifail wait --run 1` waits for it; no job of it has failed so far, and 1 of the 2 jobs listed so far has not finished; " + reason,
+		},
+		{
+			name:   "a job has failed too",
+			failed: []gh.FailedJob{{ID: 9, Name: "red", Conclusion: "failure"}},
+			jobs:   []gh.JobResult{waiting, slow, {ID: 9, Name: "red", Status: "completed", Conclusion: "failure"}},
+			want:   "run 1 has not finished: `cifail wait --run 1` waits for it; the jobs here are those that have failed so far, and 1 of the 3 jobs listed so far has not finished; " + reason,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeGH{
+				run:        model.Run{ID: 1, Status: "queued"},
+				resolveErr: unfinished,
+				failedJobs: tc.failed,
+				allJobs:    tc.jobs,
+				logErr:     core.APIf("404 for the archive"),
+				logsByID:   map[int64]string{9: "##[error]boom"},
+				anns: map[int64][]model.Annotation{8: {
+					{Level: "failure", Message: "The job has exceeded the maximum execution time of 1m0s"},
+					{Level: "failure", Message: "The operation was canceled."}}},
+			}
+			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+			if err != nil {
+				t.Fatalf("collectFrom: %v", err)
+			}
+			if res.Note != tc.want {
+				t.Errorf("note:\n got %s\nwant %s", res.Note, tc.want)
+			}
+			// Jobs must be [] and not null also here.
+			if res.Run.Status != "queued" || res.Jobs == nil || len(res.Jobs) != len(tc.failed) {
+				t.Fatalf("result = %+v, want the queued run with %d jobs", res, len(tc.failed))
+			}
+			for _, j := range res.Jobs {
+				if got := excerptLines(j.FailedSteps[0].Excerpts); !slices.Equal(got, []string{"##[error]boom"}) {
+					t.Errorf("lines of %q = %q, want its log", j.Name, got)
+				}
+			}
+		})
+	}
+}
+
+func TestCollectLeavesAnUnfinishedRunWithoutAFailedOrCancelledJobToItsError(t *testing.T) {
 	unfinished := &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}
 	f := fakeGH{
 		run:        model.Run{ID: 1, Status: "in_progress"},
 		resolveErr: unfinished,
-		allJobs:    []gh.JobResult{{ID: 8, Name: "build", Status: "in_progress"}},
+		allJobs:    []gh.JobResult{{ID: 7, Name: "lint", Status: "completed", Conclusion: "success"}, {ID: 8, Name: "build", Status: "in_progress"}},
 	}
 	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 	if res != nil || !errors.Is(err, unfinished) || core.ExitCode(err) != int(core.CodeNoFailure) {
