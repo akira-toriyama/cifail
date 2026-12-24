@@ -93,11 +93,23 @@ GitHub の rate limit は、`wait` では exit `3` にならない。`internal/g
 exit `0` で返さない。GitHub に log が無い job（archive に無く、id でも 404 か 410）は、取得の失敗ではない。抜粋を空に
 して exit `0` で返し、`note` に job の名前を書く。
 
-`wait` は、赤で終わった run の log を取りに行ったときに、その run が終わっていなければ、verdict を出さずに待ちに戻る。
-poll は run の一覧を先に読み、赤い run の log をその後に取るので、その間に run が走り直されることがある。`gh` は
-それを `core.UnfinishedRunError` で返し、`collect.CollectPartial` は job を読まずにそのまま返す。新しい attempt で
-すでに落ちた job があっても同じである。赤い run がほかに残っていても待つ。verdict が報告するのは、終わった run だけで
-ある。`wait` は、その run を、次の poll までは開始時刻の無い run として持つ。手元の開始時刻は落ちた attempt のもので、
+`wait` は、赤で終わった run が走り直されていたら、verdict を出さずに待ちに戻る。poll は run の一覧を先に読み、赤い run の
+job と log をその後に読むので、その間に run が走り直されることがある。`wait` は、赤い run を id で 2 回聞く。1 回目は、
+`collect.CollectPartial` が job を読む前である。2 回目は、最後の赤い run の log を読み終えた後に、`collect.Recheck` が
+聞く。run ごとに自分の log の直後に聞かないのは、ほかの run の log を読む間の走り直しも拾うためである。どちらかの
+答えが「同じ attempt が赤で終わっている」でなければ、`collect` は `core.StartedAgainError` を返す。終わっていない run も、
+別の attempt で終わった run も、赤でなく終わった run も同じである。新しい attempt ですでに落ちた job があっても、
+その job は読まない。赤い run がほかに残っていても待つ。verdict が報告するのは、終わった run だけである。2 回目の後の
+走り直しは見ない。その時点では、run は赤で終わっていた。id で聞くのは、job と log を読む run、つまり conclusion が
+`failure` の run だけである。`cancelled` などで赤く終わった run は、一覧のとおりに報告する。
+
+2 回目が 1 回目と比べるのは、status、conclusion、attempt の番号である。走り直しの直後は、job の一覧は空で、log の
+archive は前の attempt のものなので、どちらからも走り直しは分からない。番号は status より遅れて変わるので、status を
+先に見る。2 回目の request に GitHub が答えないときも、verdict は捨てない。`core.TransientError` と rate limit は、log が
+取れなかったときと同じ道で次の poll に聞き直し、ほかの失敗は、その verdict で終わる。`core.StartedAgainError` が包む
+error の code は `3` である。`wait` の外に出たら bug で、`wait` の `1` は CI が赤いことを意味する。
+
+`wait` は、走り直された run を、次の poll までは開始時刻の無い run として持つ。手元の開始時刻は落ちた attempt のもので、
 `--timeout` をそこから数えると、古い run を走り直しただけで `timed_out` になる。本物の run での測定は README の
 「`cifail wait`」にある。
 

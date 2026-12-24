@@ -266,6 +266,10 @@ func (p *waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, 
 	return collect.CollectPartial(ctx, p.c, gh.Target{RunID: runID}, p.cfg)
 }
 
+func (p *waitPoller) Recheck(ctx context.Context, read model.Run) error {
+	return collect.Recheck(ctx, p.c, read)
+}
+
 // normalizeSHA lowercases a full sha (see resolveWaitSHA for why the case matters).
 func normalizeSHA(s string) (string, bool) {
 	if !isFullSHA(s) {

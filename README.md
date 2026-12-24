@@ -232,27 +232,69 @@ note: ci: no log excerpts: GitHub no longer has the logs of run 42 (410 Gone)
 
 A bare `cifail` exits `3` for the same run, because the log is all it was asked for.
 
-A red run can be started again between the poll that shows it red and the request
-for its log. `wait` then waits for the new attempt and reports how that one ends,
-as it does for a rerun that the poll itself shows. It reads no job of the attempt
-before the attempt has finished. It waits also when another run of the commit
-stays red, because a verdict reports runs that have finished.
-`TestWaitGoesOnWhenARedRunIsStartedAgain` and
-`TestOneOfTwoRedRunsStartedAgainIsWaitedFor` pin this against a scripted GitHub.
-On 2026-12-24 it was measured on the runs of
-[glyph-livefire#273](https://github.com/akira-toriyama/glyph-livefire/pull/273),
-each started again right before that request:
+A red run can be started again after the poll that shows it red, while `wait`
+is still reading it. So `wait` asks GitHub about each red run by its id twice:
+before it reads the jobs and the log of the run, and once more after it has read
+the log of the last red run. When either answer is not the same attempt,
+finished and red, `wait` prints no verdict. It waits for the new attempt and
+reports how that one ends, as it does for a rerun that the poll itself shows. It
+reads no job of the attempt before the attempt has finished. It waits also when
+another run of the commit stays red, because a verdict reports runs that have
+finished. A rerun after the second answer is not seen: the verdict says how the
+run had finished by then. Both questions are only for a run that concluded
+`failure`, the kind whose jobs and log `wait` reads. A run that ended red in
+another way, such as `cancelled`, is reported as the poll showed it.
 
-| Target | The new attempt at that request | `cifail wait` |
+The second question costs one request for each red run whose log was read. When
+GitHub does not answer it, the verdict stands. After a 5xx answer, a lost
+connection, a timeout or a rate limit, `wait` asks again at its next poll, and
+if the wait has to end before a poll gets the answer, it ends with that verdict.
+After any other failure it prints the verdict at once.
+
+Four tests run the whole command against a scripted GitHub, one for each place
+where a rerun can fall:
+
+| Test | The run is started again |
+|---|---|
+| `TestWaitGoesOnWhenARedRunIsStartedAgain` | before the first question |
+| `TestWaitGoesOnWhenARedRunIsStartedAgainWhileItIsRead` | between the two questions, before its jobs or before its log is read |
+| `TestWaitGoesOnWhenARedRunIsStartedAgainWhileAnotherIsRead` | after its own log is read, while the log of another red run is read |
+| `TestWaitLeavesARunThatFinishedAgainToTheNextPoll` | and has finished green, while the run list still shows the attempt that failed |
+
+The last case was not seen on GitHub. The other three were measured on
+2026-12-24 on the runs of
+[glyph-livefire#273](https://github.com/akira-toriyama/glyph-livefire/pull/273)
+(the first three rows) and
+[glyph-livefire#274](https://github.com/akira-toriyama/glyph-livefire/pull/274).
+Each run was started again right before the request that the second column
+names:
+
+| Target | Started again before the request for | `cifail wait` |
 |---|---|---|
-| `--run`, the only run | queued, no job has failed | waits 52 seconds for the attempt, then exit `0` |
-| `--run`, the only run | going, one job has failed | waits 85 seconds for the attempt, then exit `1` with the log of that attempt |
-| `--sha`, one of three red runs | queued, no job has failed | waits 57 seconds for the attempt, then exit `1` for the two other runs |
+| `--run`, the only run | the run, the first time; the attempt was queued at that request | waits 52 seconds for the attempt, then exit `0` |
+| `--run`, the only run | the run, the first time; one job of the attempt had failed at that request | waits 85 seconds for the attempt, then exit `1` with the log of that attempt |
+| `--sha`, one of three red runs | the run, the first time | waits 57 seconds for the attempt, then exit `1` for the two other runs |
+| `--run`, the only run | its jobs | waits 53 seconds for the attempt, then exit `0` |
+| `--run`, the only run | its log | waits 98 seconds for the attempt, then exit `1` with the log of that attempt |
+| `--sha`, one of three red runs | the log of the next red run, after its own log was read | waits 49 seconds for the attempt, then exit `1` for the two other runs |
 
-GitHub answered `status: queued` for the run 0.3 and 0.4 seconds after it accepted
-the rerun, in the first and the third row. In the second row the request came 15
-seconds after the rerun, and the answer was `status: in_progress`. Each time
-`run_started_at` was the start of the new attempt.
+After it accepted a rerun, GitHub answered in those measurements:
+
+- **For the run by its id**: `status: queued` and the `run_started_at` of the
+  new attempt in all 10 answers below, the first to a request sent right after
+  the rerun. `run_attempt` was still the number of the attempt before in 7
+  answers, up to 2.1 seconds after the rerun. It was the new number in 3 answers
+  1.5 to 1.8 seconds after the rerun, and after 3 reruns in every answer with
+  `status: in_progress` in which it was read.
+- **For the jobs of the run**: no job, in 5 answers 0.4 to 0.8 seconds after the
+  rerun, and the queued jobs of the new attempt 2.2 seconds after it.
+- **For the log archive of the run**: an archive and no 404, both times it was
+  asked, 0.3 and 0.4 seconds after the rerun. The one that was read held the log
+  of the attempt before.
+
+Neither the jobs nor the archive tell that a run was started again, so `wait`
+goes by the status of the run, and by the number of the attempt once the run has
+finished again.
 
 `wait` judges a workflow by its newest run on the commit. Of the runs that one
 event started of one workflow, only the one with the highest run id counts. A

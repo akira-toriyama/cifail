@@ -61,18 +61,61 @@ func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config)
 // with the reason. A rate limit gives no such result, because the annotations would take
 // more requests.
 //
-// A run that has not finished is no result here, whether or not a job of it has failed:
-// it was started again after the caller saw it. The core.UnfinishedRunError comes back
-// before a job is read.
+// A run that is not red, or has not finished, is no result here: it was started again
+// after the caller saw it. The core.StartedAgainError comes back before a job is read,
+// whether or not a job of the new attempt has failed. A run can also be started again
+// while its jobs and its log are read, which the result does not show: Recheck asks.
 func CollectPartial(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, true)
 }
 
+// Recheck asks GitHub once more about a run that CollectPartial has read. It returns a
+// core.StartedAgainError unless the run is still the attempt that was read, finished with
+// the conclusion it had. Any other error means that GitHub did not say.
+func Recheck(ctx context.Context, c *gh.Client, read model.Run) error {
+	return recheck(ctx, ghAdapter{c}, read)
+}
+
+func recheck(ctx context.Context, c ghAPI, read model.Run) error {
+	now, err := c.ResolveRedRun(ctx, gh.Target{RunID: read.ID})
+	if again := startedAgain(now, err); again != nil {
+		return again
+	}
+	if err != nil {
+		return err
+	}
+	// The status is read first, above, because the number lags: for up to 2.1 seconds
+	// after a rerun GitHub gave the run as queued with the number of the attempt before
+	// (README, "`cifail wait`"). The number tells of an attempt that began and finished
+	// since the run was read.
+	if now.Attempt != read.Attempt || now.Conclusion != read.Conclusion {
+		return againAs(now)
+	}
+	return nil
+}
+
+// startedAgain reads an answer of gh.ResolveRedRun for a caller that has seen the run
+// finish red. A soft miss next to the run means that gh turned the run down as not
+// finished or not red, so it was started again since. Every other answer gives nil.
+func startedAgain(run model.Run, err error) *core.StartedAgainError {
+	if run.ID == 0 || core.ExitCode(err) != int(core.CodeNoFailure) {
+		return nil
+	}
+	return againAs(run)
+}
+
+func againAs(run model.Run) *core.StartedAgainError {
+	return &core.StartedAgainError{Status: run.Status, Conclusion: run.Conclusion,
+		Err: core.APIf("run %d was started again (now status=%q, conclusion=%q, attempt %d)", run.ID, run.Status, run.Conclusion, run.Attempt)}
+}
+
 func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, partial bool) (*model.Result, error) {
 	run, err := c.ResolveRedRun(ctx, t)
+	if again := startedAgain(run, err); partial && again != nil {
+		return nil, again
+	}
 	unfinished, _ := errors.AsType[*core.UnfinishedRunError](err)
-	// CollectPartial takes no run that has not finished.
-	if err != nil && (unfinished == nil || partial) {
+	if err != nil && unfinished == nil {
 		return nil, err
 	}
 

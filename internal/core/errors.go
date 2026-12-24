@@ -60,18 +60,28 @@ func (e *TransientError) Error() string { return e.Err.Error() }
 func (e *TransientError) Unwrap() error { return e.Err }
 
 // UnfinishedRunError is the soft miss for a run named by its id that has not finished.
-// Status is the one GitHub gives the run, such as queued. It is typed because two callers
-// do not exit on it. A job of such a run can have failed already, and `cifail --run`
-// prints the log of that job. `wait` asks about a run only after a poll showed it
-// finished, so there the error says that the run was started again, and `wait` goes on
-// waiting. Every other caller exits on the wrapped Error.
-type UnfinishedRunError struct {
-	Err    *Error
-	Status string
-}
+// It is typed because `cifail --run` does not exit on it: a job of such a run can have
+// failed already, and the command prints the log of that job. Every other caller exits
+// on the wrapped Error.
+type UnfinishedRunError struct{ Err *Error }
 
 func (e *UnfinishedRunError) Error() string { return e.Err.Error() }
 func (e *UnfinishedRunError) Unwrap() error { return e.Err }
+
+// StartedAgainError says that a run is not, or is no longer, the attempt that the caller
+// saw finish red: the run was started again since. Status and Conclusion are the ones
+// GitHub gives the run now, so Conclusion is empty while the new attempt is going. Only
+// `wait` asks in a way that gets this error, and it goes on waiting. The wrapped Error has
+// the code of an API failure, because one that ended a command would be a bug, and in
+// `wait` code 1 says that CI is red.
+type StartedAgainError struct {
+	Err        *Error
+	Status     string
+	Conclusion string
+}
+
+func (e *StartedAgainError) Error() string { return e.Err.Error() }
+func (e *StartedAgainError) Unwrap() error { return e.Err }
 
 func Usagef(format string, a ...any) *Error {
 	return &Error{Code: CodeUsage, Msg: fmt.Sprintf(format, a...)}
