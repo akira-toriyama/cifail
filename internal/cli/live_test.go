@@ -11,7 +11,7 @@ package cli
 //
 //	LIVE_ARGS    the arguments of cifail, separated by spaces
 //	LIVE_BEFORE  a regexp: the run is started again right before the LIVE_NTH request
-//	             whose URL path matches it (not set: no run is started again)
+//	             whose path or host in the log matches it (not set: no run is started again)
 //	LIVE_NTH     which matching request (default 1)
 //	LIVE_REPO    owner/repo of the run to start again
 //	LIVE_RERUN   the id of the run to start again
@@ -51,8 +51,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/akira-toriyama/cifail/internal/core"
 )
 
 const liveAPIHost = "api.github.com"
@@ -80,7 +78,7 @@ func (l *liveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// A log is served from a signed URL, which opens it to anyone who has the URL.
 		where = req.URL.Host
 	}
-	if l.before != nil && l.before.MatchString(req.URL.Path) {
+	if l.before != nil && l.before.MatchString(where) {
 		l.seen++
 		if l.seen == l.nth {
 			l.startAgain(req.Context())
@@ -219,7 +217,7 @@ func TestLive(t *testing.T) {
 	cmd.SetArgs(args)
 	tr.start = time.Now()
 	err := cmd.ExecuteContext(context.Background())
-	tr.logf("exit=%d err=%v\nstdout:\n%s", core.ExitCode(err), err, stdout.String())
+	tr.logf("exit=%d err=%v\nstdout:\n%s", finish(err), err, stdout.String())
 	if tr.before != nil && tr.seen < tr.nth {
 		t.Errorf("run %s was not started again: %d of the requests matched LIVE_BEFORE, and LIVE_NTH is %d", tr.rerun, tr.seen, tr.nth)
 	}
