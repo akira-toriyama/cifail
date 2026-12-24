@@ -82,9 +82,9 @@ and exit codes.
 
 **Compatibility.** These change only with a new major version: the commands, the
 flags, the exit codes, the JSON fields with their meaning, and the layout of
-`cifail wait`'s text. A minor version can add a field or a flag. Which log lines
-an excerpt keeps, and the wording of a note or an error message, can change in any
-version.
+`cifail wait`'s text. A minor version can add a field, a flag, or a kind of line
+to the block of a run in that text. Which log lines an excerpt keeps, and the
+wording of a note or an error message, can change in any version.
 
 Authentication reuses the `gh` CLI token (`gh auth token`); cifail needs no
 setup of its own. Ctrl-C cancels the in-flight work (the `git`/`gh` child and
@@ -194,8 +194,46 @@ success · 3 runs · 156s · 1c27b08
 success: ci, lint, release
 ```
 
+When the call ends before the runs do, the block of a run that has not finished
+names each of its jobs that has not finished, with the status of the job:
+
+```console
+$ cifail wait --sha 70aa40d -R akira-toriyama/glyph-livefire --max-block 1m
+pending · 2 runs · 115s · 70aa40d
+queued: probe-unfinished (push) https://github.com/akira-toriyama/glyph-livefire/actions/runs/51602277809
+  job "slow" in_progress
+  job "never" queued
+success: probe-green
+note: more jobs can be left than the unfinished ones named here: GitHub lists a job that waits for another through `needs` only after that one has finished
+next: not finished within this call; run the same command again to keep waiting
+```
+
+This is
+[run 51602277809](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51602277809)
+of glyph-livefire, read on 2026-12-24. Its workflow has four jobs: `slow` was
+running, no runner takes `never`, `done` had finished, and `after` waits for
+`never` through `needs`. GitHub did not list `after`, so `wait` could not name
+it, and the note says that more jobs can be left.
+
+`wait` asks for the jobs once, when the call ends with `pending` or `timed_out`,
+and not at each poll. That is one request for each unfinished run, and one more
+for every further 100 jobs of a run. GitHub gets 10 seconds to answer all of
+them, because the default `--max-block` leaves one minute before an agent's
+shell kills the command. A verdict whose jobs GitHub did not list is the same
+otherwise, with the same exit code, and its note says why they are missing.
+After a poll that failed, `wait` does not ask, and the note says that the runs
+are as last seen. `TestAVerdictThatIsNotFinalNamesTheUnfinishedJobs`,
+`TestAVerdictStandsWithoutTheJobs` and `TestTheJobsAreNotAskedFor` hold `wait`
+to this, and `TestWaitThatEndsPendingNamesTheUnfinishedJobs` runs the whole
+command against a scripted GitHub.
+
 `--json` prints the same verdict as pretty JSON and `--ndjson` as one line. The
-failing steps sit under `runs[].jobs`, in the shape the extract command prints:
+unfinished jobs are under `runs[].unfinished_jobs`, each with its `id`, `name`,
+`status` and `html_url`. The field is `[]` when GitHub lists no unfinished job
+for the run. It is absent when the run has finished, when the run is known only
+through its check suite (`"unlisted": true`), and when GitHub did not list the
+jobs. The failing steps sit under `runs[].jobs`, in the shape the extract
+command prints:
 
 ```console
 $ cifail wait --ndjson
@@ -346,10 +384,29 @@ completes, and makes the verdict red if it fails. In JSON such a run has
 check. A sha that GitHub does not hold (a commit that was not pushed, or one of
 another repository) exits `2`.
 
-A single call blocks at most ~9 minutes (under an agent shell's process limit);
-for longer runs it returns `pending` and you re-run `cifail wait` to continue —
-the elapsed seconds are measured from the run's start, so they stay accurate
-across re-runs.
+One call waits 9 minutes by default, which is under the 10 minutes after which
+an agent's shell kills a command. If the runs go on, the call returns `pending`,
+and running the same command again continues the wait: the elapsed seconds are
+measured from the run's start, so they stay accurate across calls.
+`--max-block` sets how long one call waits, for a caller that lets a command run
+longer, such as a background job. `--timeout` is another limit: the deadline of
+the runs, counted from the start of the earliest unfinished run and not from the
+call. A call ends at whichever of the two comes first.
+`TestMaxBlockIsHowLongOneCallWaits` holds both limits to this on a clock that
+the test moves. On 2026-12-24, on
+[run 51595384228](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51595384228)
+of glyph-livefire, which has a job that no runner takes, a call without
+`--max-block` returned `pending` after 542 seconds, and a call with
+`--max-block 11m` after 661.
+
+The least `--max-block` is one minute. `wait` gives a commit that long to list
+its first run before it reports that the commit has none (`no_runs`, exit `0`),
+and it counts the minute from the start of the call. So a shorter call could
+never report `no_runs`, however often it is run again. On 2026-12-24, on a
+commit of cifail that has no run (`9e2b56a`, the first commit of pull request
+103), a call with `--max-block 1m` returned `no_runs` after 61 seconds.
+`TestACallShorterThanTheStartupGraceNeverSaysNoRuns` runs a call of one minute
+and a call that is one second shorter.
 
 The targets, the flags and the exit codes: `cifail wait --help`.
 

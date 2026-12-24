@@ -11,6 +11,11 @@ func run(name, status, conclusion string) model.RunOutcome {
 		Event: "push", HTMLURL: "https://github.com/o/r/actions/runs/" + name}
 }
 
+func unfinished(r model.RunOutcome, jobs ...model.UnfinishedJob) model.RunOutcome {
+	r.UnfinishedJobs = append([]model.UnfinishedJob{}, jobs...)
+	return r
+}
+
 // The text is the default output of `cifail wait`, read as it is by the caller:
 // each case pins the whole rendering, so a change to it is a visible diff here.
 func TestVerdictText(t *testing.T) {
@@ -88,6 +93,28 @@ func TestVerdictText(t *testing.T) {
 				"queued: build (push) https://github.com/o/r/actions/runs/build\n" +
 				"in_progress: ci (push) https://github.com/o/r/actions/runs/ci\n" +
 				"success: lint\n" +
+				"next: not finished within this call; run the same command again to keep waiting\n",
+		},
+		{
+			name: "an unfinished run names its unfinished jobs, one per line",
+			v: model.Verdict{SHA: sha, Status: "in_progress", Conclusion: "pending", ElapsedS: 1116,
+				Note: "more jobs can be left",
+				Runs: []model.RunOutcome{
+					unfinished(run("build", "queued", ""), model.UnfinishedJob{ID: 1, Name: "test (macos)", Status: "queued"}),
+					unfinished(run("ci", "in_progress", ""), model.UnfinishedJob{ID: 2, Name: "vet", Status: "in_progress"},
+						model.UnfinishedJob{ID: 3, Name: `say "hi"`, Status: "waiting", HTMLURL: "https://github.com/o/r/actions/runs/ci/job/3"}),
+					// GitHub answered, and lists no job of this run that has not finished.
+					unfinished(run("docs", "in_progress", "")),
+					run("lint", "completed", "success")}},
+			want: "pending · 4 runs · 1116s · 1c27b08\n" +
+				"queued: build (push) https://github.com/o/r/actions/runs/build\n" +
+				"  job \"test (macos)\" queued\n" +
+				"in_progress: ci (push) https://github.com/o/r/actions/runs/ci\n" +
+				"  job \"vet\" in_progress\n" +
+				"  job \"say \\\"hi\\\"\" waiting\n" +
+				"in_progress: docs (push) https://github.com/o/r/actions/runs/docs\n" +
+				"success: lint\n" +
+				"note: more jobs can be left\n" +
 				"next: not finished within this call; run the same command again to keep waiting\n",
 		},
 		{

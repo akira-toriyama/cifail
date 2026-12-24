@@ -23,6 +23,7 @@ var (
 	waitRun      int64
 	waitPR       int
 	waitTimeout  time.Duration
+	waitMaxBlock time.Duration
 	waitInterval time.Duration
 	waitBudget   int
 	waitContext  int
@@ -49,20 +50,31 @@ func newWaitCmd() *cobra.Command {
 			"after the label or the edit: a wait that starts sooner judges by the older.\n\n" +
 			"The verdict is text: line 1 is the conclusion, then one block per run that\n" +
 			"failed or has not finished, then one line per other conclusion naming its\n" +
-			"runs. --json and --ndjson print the same verdict as JSON.\n\n" +
+			"runs. The block of a run that has not finished names each job of it that\n" +
+			"has not finished, with the status of the job. More jobs can be left: GitHub\n" +
+			"lists a job that waits for another through `needs` only after that one has\n" +
+			"finished. --json and --ndjson print the same verdict as JSON, with those\n" +
+			"jobs in runs[].unfinished_jobs.\n\n" +
 			"Name another target with one of --pr <n> (the pull request's head commit),\n" +
 			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
 			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
 			"of the three needs a checkout.\n\n" +
-			"A single call blocks at most ~9m (under the agent shell's limit); if CI is\n" +
-			"still running it prints conclusion=pending and exits 124 — re-run the same\n" +
-			"command to resume (elapsed is measured from the run's start, so it stays\n" +
-			"accurate across re-runs).\n\n" +
-			"--timeout counts from the start of the earliest run that has not finished, not\n" +
-			"from this call, so calling wait again does not extend the deadline. When that\n" +
-			"run has been going for 10m, --timeout 9m does not wait: wait polls once, prints\n" +
-			"conclusion=timed_out and exits 124. To keep waiting, give a --timeout longer\n" +
-			"than that run has been going.\n\n" +
+			"--max-block is how long this one call waits, 9m by default. If CI is still\n" +
+			"running then, the call prints conclusion=pending and exits 124: run the same\n" +
+			"command again to resume (elapsed is measured from the run's start, so it\n" +
+			"stays accurate across re-runs). The default is under the 10m after which an\n" +
+			"agent's shell kills a command. Give a longer --max-block only where the\n" +
+			"caller lets a command run that long: a call that is killed prints no verdict.\n" +
+			"The least --max-block is 1m. That is how long wait gives a commit to list\n" +
+			"its first run before it prints conclusion=no_runs, counted from the start of\n" +
+			"the call: a shorter call could not print it, however often it is run again.\n\n" +
+			"--timeout is the deadline of the runs, not of the call. It counts from the\n" +
+			"start of the earliest run that has not finished, so calling wait again does\n" +
+			"not extend it. When that run has been going for 10m, --timeout 9m does not\n" +
+			"wait: wait polls once, prints conclusion=timed_out and exits 124. To keep\n" +
+			"waiting, give a --timeout longer than that run has been going.\n\n" +
+			"A call ends at whichever of the two comes first. So a --max-block longer\n" +
+			"than the default --timeout of 30m needs a longer --timeout too.\n\n" +
 			"A GitHub rate limit does not end the wait: it sleeps until the reset, and a\n" +
 			"verdict printed before then says when that is. Nor does a poll that fails on\n" +
 			"a 5xx answer, a lost connection or a timeout: wait polls again, and exits 3\n" +
@@ -76,7 +88,9 @@ func newWaitCmd() *cobra.Command {
 			"  cifail wait --pr 42 -R owner/repo\n\n" +
 			"  # one run by id: a dispatched workflow, a rerun, a release\n" +
 			"  cifail wait --run 28083877791 -R owner/repo\n\n" +
-			"  # a longer deadline and a tighter budget, as compact JSON\n" +
+			"  # one call of up to an hour, where the caller lets a command run that long\n" +
+			"  cifail wait --pr 42 --max-block 60m --timeout 60m\n\n" +
+			"  # a shorter deadline and a tighter budget, as compact JSON\n" +
 			"  cifail wait --timeout 20m --budget-bytes 4096 --ndjson",
 		Args:          waitArgs,
 		SilenceUsage:  true,
@@ -89,6 +103,7 @@ func newWaitCmd() *cobra.Command {
 	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
 	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
 	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline, counted from the start of the earliest unfinished run, not from this call")
+	f.DurationVar(&waitMaxBlock, "max-block", wait.DefaultMaxBlock, "how long this one call waits before it prints conclusion=pending and exits 124, at least 1m")
 	f.DurationVar(&waitInterval, "interval", 0, "pause between polls (default: 10s, then 30s once the runs are 2m old and 1m once they are 10m old)")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
@@ -107,6 +122,11 @@ func waitArgs(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// startupGrace is how long a commit gets to list its first run before wait says that it
+// has none, counted from the start of the call. It is also the least --max-block: a
+// call that ends sooner never says so, and the call after it counts from zero again.
+var startupGrace = wait.DefaultStartupGrace
+
 func runWait(cmd *cobra.Command, args []string) error {
 	if waitBudget <= 0 {
 		return core.Usagef("--budget-bytes must be positive, got %d", waitBudget)
@@ -116,6 +136,10 @@ func runWait(cmd *cobra.Command, args []string) error {
 	}
 	if waitTimeout <= 0 {
 		return core.Usagef("--timeout must be positive, got %s", waitTimeout)
+	}
+	if waitMaxBlock < startupGrace {
+		return core.Usagef("--max-block must be at least %s, got %s: wait gives a commit that long to list its first run "+
+			"before it reports no_runs, and a shorter call never could", startupGrace, waitMaxBlock)
 	}
 	if waitInterval < 0 {
 		return core.Usagef("--interval must not be negative, got %s", waitInterval)
@@ -149,7 +173,7 @@ func runWait(cmd *cobra.Command, args []string) error {
 
 	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun}, realClock{}, wait.Options{
 		Timeout: waitTimeout, Interval: waitInterval,
-		MaxBlock: wait.DefaultMaxBlock, StartupGrace: wait.DefaultStartupGrace,
+		MaxBlock: waitMaxBlock, StartupGrace: startupGrace,
 	})
 	if err != nil {
 		return interruptOr(ctx, err)
@@ -273,6 +297,34 @@ func (p *waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, 
 
 func (p *waitPoller) Recheck(ctx context.Context, read model.Run) error {
 	return collect.Recheck(ctx, p.c, read)
+}
+
+// jobsTimeout is how long GitHub may take to list the jobs of every unfinished run.
+// wait asks after the ceiling of the call, and the default ceiling leaves a minute
+// before an agent's shell kills the command: a verdict without the jobs is worth more
+// than none.
+var jobsTimeout = 10 * time.Second
+
+// Jobs stops at the first run GitHub does not answer for.
+func (p *waitPoller) Jobs(ctx context.Context, runIDs []int64) (map[int64][]wait.JobState, error) {
+	limited, cancel := context.WithTimeout(ctx, jobsTimeout)
+	defer cancel()
+	out := make(map[int64][]wait.JobState, len(runIDs))
+	for _, id := range runIDs {
+		jobs, err := p.c.AllJobs(limited, id)
+		if err != nil {
+			if limited.Err() != nil && ctx.Err() == nil {
+				err = core.APIf("GitHub took longer than %s to list them", jobsTimeout)
+			}
+			return out, err
+		}
+		states := make([]wait.JobState, len(jobs))
+		for i, j := range jobs {
+			states[i] = wait.JobState{ID: j.ID, Name: j.Name, Status: j.Status, HTMLURL: j.HTMLURL}
+		}
+		out[id] = states
+	}
+	return out, nil
 }
 
 // normalizeSHA lowercases a full sha (see resolveWaitSHA for why the case matters).

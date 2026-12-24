@@ -60,6 +60,13 @@ type fakePoller struct {
 	recheckCalls []int64
 	// asked is every request about one run, in order: "log 1", "recheck 1".
 	asked []string
+
+	// jobs is what Jobs lists for a run, by the id of the run. With jobsErr set, Jobs
+	// fails at the run jobsErrAt and answers for the runs asked before it.
+	jobs      map[int64][]JobState
+	jobsErr   error
+	jobsErrAt int64
+	jobsAsked [][]int64
 }
 
 func (p *fakePoller) Target(context.Context) (string, error) {
@@ -135,6 +142,21 @@ func (p *fakePoller) Recheck(_ context.Context, read model.Run) error {
 		return p.rechecks[n-1]
 	}
 	return nil
+}
+
+func (p *fakePoller) Jobs(_ context.Context, ids []int64) (map[int64][]JobState, error) {
+	if err := p.limited(); err != nil {
+		return nil, err
+	}
+	p.jobsAsked = append(p.jobsAsked, ids)
+	out := map[int64][]JobState{}
+	for _, id := range ids {
+		if p.jobsErr != nil && id == p.jobsErrAt {
+			return out, p.jobsErr
+		}
+		out[id] = p.jobs[id]
+	}
+	return out, nil
 }
 
 func againErr(status, conclusion string) *core.StartedAgainError {
@@ -1323,5 +1345,284 @@ func TestCancelledDuringRecheckReturnsCtxErr(t *testing.T) {
 	}}
 	if _, err := Run(ctx, p, newClock(), opts()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+// finishing lists one run, which is going until the clock reaches done.
+type finishing struct {
+	*fakePoller
+	clk  *fakeClock
+	done time.Time
+}
+
+func (p *finishing) Runs(context.Context) ([]RunState, error) {
+	if p.clk.Now().Before(p.done) {
+		return []RunState{running(1, "ci")}, nil
+	}
+	return []RunState{completed(1, "ci", "success")}, nil
+}
+
+// MaxBlock is what `--max-block` sets. A call returned pending after 9 minutes whatever
+// the deadline was, and 822 of the 3,261 calls of one week ended that way (2026-12-17
+// to 24, counted for projects task t-1c3j).
+func TestMaxBlockIsHowLongOneCallWaits(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		maxBlock   time.Duration
+		timeout    time.Duration
+		conclusion string
+		elapsed    int
+	}{
+		{"the default returns pending after 9 minutes", DefaultMaxBlock, 2 * time.Hour, "pending", 540},
+		{"a longer one waits for a run that takes 20 minutes", 30 * time.Minute, 2 * time.Hour, "success", 1200},
+		{"a longer one returns pending when it has passed", 15 * time.Minute, 2 * time.Hour, "pending", 900},
+		{"the deadline still ends the call when it comes first", 30 * time.Minute, 12 * time.Minute, "timed_out", 720},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newClock()
+			p := &finishing{fakePoller: &fakePoller{}, clk: clk, done: epoch.Add(20 * time.Minute)}
+			o := opts()
+			o.Interval, o.MaxBlock, o.Timeout = 0, tc.maxBlock, tc.timeout
+			v, err := Run(context.Background(), p, clk, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion || v.ElapsedS != tc.elapsed {
+				t.Errorf("got %s after %ds, want %s after %ds", v.Conclusion, v.ElapsedS, tc.conclusion, tc.elapsed)
+			}
+			if waited := int(clk.Now().Sub(epoch).Seconds()); waited != tc.elapsed {
+				t.Errorf("the call took %ds, want %ds", waited, tc.elapsed)
+			}
+		})
+	}
+}
+
+// The least `--max-block` is the startup grace. A call that long says that a commit has
+// no runs. A shorter one ends pending, and so does the same call run again, because each
+// call counts the grace from its own start: two calls with `--max-block 15s` both printed
+// `pending · 0 runs` for a commit of cifail that has no run (9e2b56a, 2026-12-24).
+func TestACallShorterThanTheStartupGraceNeverSaysNoRuns(t *testing.T) {
+	grace := opts().StartupGrace
+	for _, tc := range []struct {
+		maxBlock   time.Duration
+		conclusion string
+	}{
+		{grace, "no_runs"},
+		{grace - time.Second, "pending"},
+	} {
+		t.Run(tc.maxBlock.String(), func(t *testing.T) {
+			o := opts()
+			o.Interval, o.MaxBlock = 0, tc.maxBlock
+			v, err := Run(context.Background(), &fakePoller{polls: [][]RunState{{}}}, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion {
+				t.Errorf("conclusion = %q, want %q", v.Conclusion, tc.conclusion)
+			}
+		})
+	}
+}
+
+// With the default ceiling a reset 50 minutes away ends the call (see
+// TestRateLimitOutlastsTheCall). A longer ceiling sleeps until the reset and polls on.
+func TestALongerMaxBlockSleepsThroughARateLimit(t *testing.T) {
+	clk := newClock()
+	p := &fakePoller{
+		polls: [][]RunState{{running(1, "ci")}, {completed(1, "ci", "success")}},
+		clk:   clk, limitFrom: epoch.Add(5 * time.Second), limitTo: epoch.Add(50 * time.Minute),
+	}
+	o := opts()
+	o.MaxBlock, o.Timeout = time.Hour, 2*time.Hour
+	v, err := Run(context.Background(), p, clk, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "success" {
+		t.Errorf("conclusion = %q, want success", v.Conclusion)
+	}
+	if want := []time.Duration{10 * time.Second, 50*time.Minute - 9*time.Second}; !slices.Equal(clk.slept, want) {
+		t.Errorf("slept = %v, want %v", clk.slept, want)
+	}
+}
+
+func job(id int64, name, status string) JobState {
+	return JobState{ID: id, Name: name, Status: status, HTMLURL: "job"}
+}
+
+func queued(id int64, name string) RunState {
+	return RunState{ID: id, Name: name, Status: "queued"}
+}
+
+// A call that ended pending named the runs and not the job each waited for, and 599
+// calls of one week were followed by a look at the jobs through gh (2026-12-17 to 24,
+// counted for projects task t-1c3j).
+func TestAVerdictThatIsNotFinalNamesTheUnfinishedJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		timeout    time.Duration
+		conclusion string
+	}{
+		{"pending", time.Hour, "pending"},
+		{"timed_out", 30 * time.Second, "timed_out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePoller{
+				polls: [][]RunState{{completed(1, "lint", "success"), queued(2, "build"), running(3, "ci")}},
+				jobs: map[int64][]JobState{
+					2: {job(21, "test (macos)", "queued")},
+					3: {job(31, "vet", "completed"), job(32, "test", "in_progress"), job(33, "deploy", "waiting")},
+				},
+			}
+			o := opts()
+			o.MaxBlock, o.Timeout = 30*time.Second, tc.timeout
+			v, err := Run(context.Background(), p, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion || ExitCode(v) != core.CodeNotConcluded {
+				t.Fatalf("got %s (exit %d), want %s (exit 124)", v.Conclusion, ExitCode(v), tc.conclusion)
+			}
+			if v.Runs[0].UnfinishedJobs != nil {
+				t.Errorf("a finished run has unfinished jobs: %+v", v.Runs[0].UnfinishedJobs)
+			}
+			build := []model.UnfinishedJob{{ID: 21, Name: "test (macos)", Status: "queued", HTMLURL: "job"}}
+			if !slices.Equal(v.Runs[1].UnfinishedJobs, build) {
+				t.Errorf("build: unfinished jobs = %+v, want %+v", v.Runs[1].UnfinishedJobs, build)
+			}
+			ci := []model.UnfinishedJob{{ID: 32, Name: "test", Status: "in_progress", HTMLURL: "job"},
+				{ID: 33, Name: "deploy", Status: "waiting", HTMLURL: "job"}}
+			if !slices.Equal(v.Runs[2].UnfinishedJobs, ci) {
+				t.Errorf("ci: unfinished jobs = %+v, want %+v", v.Runs[2].UnfinishedJobs, ci)
+			}
+			// Once, right before the verdict, and not at each of the 4 polls.
+			if want := [][]int64{{2, 3}}; !slices.EqualFunc(p.jobsAsked, want, slices.Equal[[]int64]) {
+				t.Errorf("asked for the jobs of %v, want %v", p.jobsAsked, want)
+			}
+			if v.Note != needsNote {
+				t.Errorf("note = %q, want %q", v.Note, needsNote)
+			}
+		})
+	}
+}
+
+// GitHub lists a job that waits for another through `needs` only after that one has
+// finished, so a run that is going can have no unfinished job listed. The verdict
+// tells that from a run GitHub did not answer for.
+func TestARunWithNoUnfinishedJobListedHasAnEmptyList(t *testing.T) {
+	p := &fakePoller{
+		polls: [][]RunState{{running(1, "ci")}},
+		jobs:  map[int64][]JobState{1: {job(11, "build", "completed")}},
+	}
+	o := opts()
+	o.MaxBlock = 30 * time.Second
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Runs[0].UnfinishedJobs; got == nil || len(got) != 0 {
+		t.Errorf("unfinished jobs = %#v, want an empty list that is not nil", got)
+	}
+	if v.Note != needsNote {
+		t.Errorf("note = %q, want %q", v.Note, needsNote)
+	}
+}
+
+// The jobs are an extra: a verdict that lacks them is the verdict wait gave before it
+// asked for them.
+func TestAVerdictStandsWithoutTheJobs(t *testing.T) {
+	denied := core.APIf("GitHub denied GET /jobs (403): {\n\"message\": \"no\"}")
+	for _, tc := range []struct {
+		name  string
+		errAt int64
+		build bool // whether the run asked about first has its jobs
+		note  string
+	}{
+		{"GitHub answers for no run", 2, false,
+			`the jobs of 2 unfinished run(s) are not listed: GitHub denied GET /jobs (403): { "message": "no"}`},
+		{"GitHub answers for the first run only", 3, true,
+			needsNote + `; the jobs of 1 unfinished run(s) are not listed: GitHub denied GET /jobs (403): { "message": "no"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePoller{
+				polls:   [][]RunState{{queued(2, "build"), running(3, "ci")}},
+				jobs:    map[int64][]JobState{2: {job(21, "test", "queued")}},
+				jobsErr: denied, jobsErrAt: tc.errAt,
+			}
+			o := opts()
+			o.MaxBlock = 30 * time.Second
+			v, err := Run(context.Background(), p, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != "pending" || ExitCode(v) != core.CodeNotConcluded || len(v.Runs) != 2 {
+				t.Fatalf("got %+v (exit %d), want pending (exit 124) with both runs", v, ExitCode(v))
+			}
+			if got := len(v.Runs[0].UnfinishedJobs) == 1; got != tc.build {
+				t.Errorf("build: unfinished jobs = %+v", v.Runs[0].UnfinishedJobs)
+			}
+			if v.Runs[1].UnfinishedJobs != nil {
+				t.Errorf("ci: unfinished jobs = %+v, want none: GitHub did not answer for it", v.Runs[1].UnfinishedJobs)
+			}
+			if v.Note != tc.note {
+				t.Errorf("note = %q, want %q", v.Note, tc.note)
+			}
+		})
+	}
+}
+
+// Each case is a verdict with nothing to ask the jobs of, or no one to ask.
+func TestTheJobsAreNotAskedFor(t *testing.T) {
+	limit := &core.RateLimitError{Err: core.APIf("rate limit"), ResetAt: epoch.Add(time.Hour)}
+	for _, tc := range []struct {
+		name       string
+		runs       [][]RunState
+		suites     []Suite
+		script     []error
+		conclusion string
+	}{
+		{"when the runs finish", [][]RunState{{running(1, "ci")}, {completed(1, "ci", "success")}}, nil, []error{nil}, "success"},
+		{"of a run known only through its check suite", [][]RunState{{inSuite(completed(1, "lint", "success"), 10)}},
+			[]Suite{suite(10, "completed", "success"), suite(20, "queued", "")}, []error{nil}, "pending"},
+		{"after a poll that failed", [][]RunState{{running(1, "ci")}}, nil, []error{nil, errBadGateway}, "pending"},
+		{"under a rate limit", [][]RunState{{running(1, "ci")}}, nil, []error{nil, limit}, "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs, suites: [][]Suite{tc.suites}}, script: tc.script}
+			o := opts()
+			o.MaxBlock = 15 * time.Second
+			v, err := Run(context.Background(), p, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion {
+				t.Fatalf("conclusion = %q, want %q", v.Conclusion, tc.conclusion)
+			}
+			if len(p.jobsAsked) != 0 || strings.Contains(v.Note, "jobs") {
+				t.Errorf("asked for the jobs of %v, note = %q: want no question and no word about jobs", p.jobsAsked, v.Note)
+			}
+		})
+	}
+}
+
+type interruptedJobs struct {
+	*fakePoller
+	cancel context.CancelFunc
+}
+
+func (p *interruptedJobs) Jobs(ctx context.Context, _ []int64) (map[int64][]JobState, error) {
+	p.cancel()
+	return nil, core.APIf("GET /jobs: %v", ctx.Err())
+}
+
+// The request for the jobs fails on a Ctrl-C like on anything else, and a pending
+// verdict with exit 124 would hide the Ctrl-C.
+func TestCancelledDuringJobsReturnsCtxErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &interruptedJobs{fakePoller: &fakePoller{polls: [][]RunState{{running(1, "ci")}}}, cancel: cancel}
+	o := opts()
+	o.MaxBlock = 30 * time.Second
+	if _, err := Run(ctx, p, newClock(), o); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }
