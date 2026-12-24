@@ -69,8 +69,11 @@ func newRootCmd() *cobra.Command {
 			"Which run it takes:\n" +
 			"  --pr      the newest failed run on the head commit, out of the runs that\n" +
 			"            `cifail wait` counts: of the runs that one event started of one\n" +
-			"            workflow, only the newest. When a newer run has replaced the failed\n" +
-			"            one, the exit code is 1 and the error names the failed run.\n" +
+			"            workflow, only the newest. When none of them failed, the exit code is\n" +
+			"            1, and the error names a failed run that a newer one replaced, with\n" +
+			"            the newer one. It also names the command to run next: `cifail --run`\n" +
+			"            for a run that concluded cancelled, timed_out or startup_failure, and\n" +
+			"            `cifail wait --pr` while a run has not finished.\n" +
 			"  --branch  the newest failed run in the branch's history, also when a newer run\n" +
 			"            passed, on the same commit or a later one\n" +
 			"  --run     that run, when it concluded failure, cancelled, timed_out or\n" +

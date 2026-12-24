@@ -116,8 +116,11 @@ How cifail gets there:
    - `--pr` picks the newest run whose conclusion is `failure` on the head commit,
      out of the runs that [`cifail wait`](#cifail-wait--block-until-ci-concludes)
      counts. A failed run does not count when a newer run of the same workflow and
-     event has replaced it. If no run that counts has failed, cifail exits `1`,
-     and the message names the newest failed run that was replaced.
+     event has replaced it. If no run that counts has failed, cifail exits `1`.
+     If a failed run was replaced, the message names the newest such run and the
+     run that replaced it. The message also names the command to run next:
+     `cifail --run <id>` for each run that counts and was cancelled, timed out or
+     could not start, and `cifail wait --pr <n>` while a run has not finished.
    - `--branch` picks the newest run whose conclusion is `failure` in the history
      of the branch, also when a newer run passed.
    - `--run` also takes a run that was cancelled, timed out or could not start,
