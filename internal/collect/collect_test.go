@@ -480,6 +480,7 @@ func TestRecheck(t *testing.T) {
 			&core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}, true},
 		{"a newer attempt that has failed too", model.Run{ID: 1, Status: "completed", Conclusion: "failure", Attempt: 3}, nil, true},
 		{"a newer attempt that was cancelled", model.Run{ID: 1, Status: "completed", Conclusion: "cancelled", Attempt: 3}, nil, true},
+		{"another conclusion under the same number", model.Run{ID: 1, Status: "completed", Conclusion: "cancelled", Attempt: 2}, nil, true},
 		{"a newer attempt that has passed", model.Run{ID: 1, Status: "completed", Conclusion: "success", Attempt: 3},
 			core.NoFailuref("run 1 did not fail"), true},
 		{"GitHub does not answer", model.Run{}, core.APIf("502"), false},

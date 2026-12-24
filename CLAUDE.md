@@ -100,7 +100,8 @@ job と log をその後に読むので、その間に run が走り直される
 答えが「同じ attempt が赤で終わっている」でなければ、`collect` は `core.StartedAgainError` を返す。終わっていない run も、
 別の attempt で終わった run も、赤でなく終わった run も同じである。新しい attempt ですでに落ちた job があっても、
 その job は読まない。赤い run がほかに残っていても待つ。verdict が報告するのは、終わった run だけである。2 回目の後の
-走り直しは見ない。その時点では、run は赤で終わっていた。
+走り直しは見ない。その時点では、run は赤で終わっていた。id で聞くのは、job と log を読む run、つまり conclusion が
+`failure` の run だけである。`cancelled` などで赤く終わった run は、一覧のとおりに報告する。
 
 2 回目が 1 回目と比べるのは、status、conclusion、attempt の番号である。走り直しの直後は、job の一覧は空で、log の
 archive は前の attempt のものなので、どちらからも走り直しは分からない。番号は status より遅れて変わるので、status を

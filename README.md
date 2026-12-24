@@ -241,7 +241,9 @@ reports how that one ends, as it does for a rerun that the poll itself shows. It
 reads no job of the attempt before the attempt has finished. It waits also when
 another run of the commit stays red, because a verdict reports runs that have
 finished. A rerun after the second answer is not seen: the verdict says how the
-run had finished by then.
+run had finished by then. Both questions are only for a run that concluded
+`failure`, the kind whose jobs and log `wait` reads. A run that ended red in
+another way, such as `cancelled`, is reported as the poll showed it.
 
 The second question costs one request for each red run whose log was read. When
 GitHub does not answer it, the verdict stands. After a 5xx answer, a lost
@@ -279,7 +281,7 @@ names:
 After it accepted a rerun, GitHub answered in those measurements:
 
 - **For the run by its id**: `status: queued` and the `run_started_at` of the
-  new attempt in every answer, the first of them to a request sent right after
+  new attempt in all 10 answers below, the first to a request sent right after
   the rerun. `run_attempt` was still the number of the attempt before in 7
   answers, up to 2.1 seconds after the rerun. It was the new number in 3 answers
   1.5 to 1.8 seconds after the rerun, and after 3 reruns in every answer with
