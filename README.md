@@ -112,13 +112,20 @@ The output is one JSON document:
 How cifail gets there:
 
 1. **Resolve** the target to a run: `--run <id>`, `--pr <n>`, `--branch <b>`, or
-   (default) the current branch of the working directory. For a PR/branch it
-   picks the newest run whose conclusion is `failure`. `--run` also takes a run
-   that was cancelled, timed out or could not start. When no job of the run
-   failed, `jobs` is empty and `note` gives the cause. The `note` of a cancelled
-   run names its cancelled jobs with GitHub's reason, also when a job failed.
-   The log of a gate job, which fails because another job was cancelled, does not
-   hold that reason.
+   (default) the current branch of the working directory.
+   - `--pr` picks the newest run whose conclusion is `failure` on the head commit,
+     out of the runs that [`cifail wait`](#cifail-wait--block-until-ci-concludes)
+     counts. A failed run does not count when a newer run of the same workflow and
+     event has replaced it. If no run that counts has failed, cifail exits `1`,
+     and the message names the newest failed run that was replaced.
+   - `--branch` picks the newest run whose conclusion is `failure` in the history
+     of the branch, also when a newer run passed.
+   - `--run` also takes a run that was cancelled, timed out or could not start.
+
+   When no job of the run failed, `jobs` is empty and `note` gives the cause. The
+   `note` of a cancelled run names its cancelled jobs with GitHub's reason, also
+   when a job failed. The log of a gate job, which fails because another job was
+   cancelled, does not hold that reason.
 2. **Find the failed steps** via `/actions/runs/{id}/jobs` (failed jobs → failed
    steps only).
 3. **Merge annotations** (`/check-runs/{jobId}/annotations`) — free and tiny, but
@@ -226,6 +233,8 @@ success · 3 runs · 190s · 1c27b08
 success: ci, lint, review-gate
 note: 1 older run(s) of this commit are left out: a newer run of the same workflow and event replaced each
 ```
+
+`cifail --pr`, `cifail flake --pr` and `cifail delta --pr` pick from the same runs.
 
 GitHub decides a merge by the same runs, and so does
 [prq](https://github.com/akira-toriyama/prq). prq's

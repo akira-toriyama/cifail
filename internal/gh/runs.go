@@ -41,7 +41,20 @@ func (c *Client) BranchRuns(ctx context.Context, branch string, perPage int) ([]
 }
 
 func (c *Client) RunsForSHA(ctx context.Context, sha string) ([]RunSummary, error) {
+	runs, err := c.runsForSHA(ctx, sha)
+	if err != nil {
+		return nil, err
+	}
 	var out []RunSummary
+	for _, r := range runs {
+		out = append(out, toRunSummary(r))
+	}
+	return out, nil
+}
+
+// runsForSHA returns every run of the commit, the newest first, as the API does.
+func (c *Client) runsForSHA(ctx context.Context, sha string) ([]apiRun, error) {
+	var out []apiRun
 	page := 1
 	for {
 		v := url.Values{"head_sha": {sha}, "per_page": {"100"}, "page": {fmt.Sprint(page)}}
@@ -49,9 +62,7 @@ func (c *Client) RunsForSHA(ctx context.Context, sha string) ([]RunSummary, erro
 		if err := c.getJSON(ctx, c.repoPath("/actions/runs?"+v.Encode()), &list); err != nil {
 			return nil, err
 		}
-		for _, r := range list.Runs {
-			out = append(out, toRunSummary(r))
-		}
+		out = append(out, list.Runs...)
 		if len(out) >= list.TotalCount || len(list.Runs) == 0 {
 			break
 		}

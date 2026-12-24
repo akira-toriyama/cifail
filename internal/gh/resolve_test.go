@@ -2,11 +2,13 @@ package gh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,20 +45,24 @@ func TestResolveRunBranchPicksNewestCompletedFailure(t *testing.T) {
 	}
 }
 
-// More runs than one page can be newer than the failure, so the page has to be asked for
-// by status.
+// More runs than one page can be newer than the failure: the branch's page has to be asked
+// for by status, and the commit's runs have to be read to the last page.
 func TestResolveRunFindsFailureBehindAPageOfOtherRuns(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/pulls/9"):
 			_, _ = io.WriteString(w, `{"head":{"sha":"abc","ref":"feature"}}`)
-		case r.URL.Query().Get("status") == "failure":
+		case q.Get("status") == "failure":
 			_, _ = io.WriteString(w, `{"total_count":1,"workflow_runs":[
 				{"id":2,"status":"completed","conclusion":"failure"}]}`)
+		case q.Get("page") == "2":
+			_, _ = io.WriteString(w, `{"total_count":101,"workflow_runs":[
+				{"id":2,"status":"completed","conclusion":"failure"}]}`)
 		default:
-			page := strings.Repeat(`{"id":3,"status":"completed","conclusion":"success"},`, 30)
-			_, _ = io.WriteString(w, `{"total_count":31,"workflow_runs":[`+strings.TrimSuffix(page, ",")+`]}`)
+			page := strings.Repeat(`{"id":3,"status":"completed","conclusion":"success"},`, 100)
+			_, _ = io.WriteString(w, `{"total_count":101,"workflow_runs":[`+strings.TrimSuffix(page, ",")+`]}`)
 		}
 	}))
 	defer srv.Close()
@@ -70,6 +76,76 @@ func TestResolveRunFindsFailureBehindAPageOfOtherRuns(t *testing.T) {
 		if run.ID != 2 {
 			t.Errorf("ResolveRun(%+v) = run %d, want the failure (2)", target, run.ID)
 		}
+	}
+}
+
+// `cifail --pr` printed the log of a red run that a newer green run had replaced, while
+// `cifail wait --pr` called the same commit green (glyph-livefire pull request 247,
+// 2026-12-24). `--branch` asks for the last failure in the history, so it keeps such a run.
+func TestResolveRunByPRTakesOnlyARunThatCounts(t *testing.T) {
+	const gate, ci = 100, 200
+	list := func(runs ...apiRun) []apiRun { return runs }
+	done := func(id, workflow int64, event, conclusion string) apiRun {
+		return apiRun{ID: id, WorkflowID: workflow, Event: event, Status: "completed", Conclusion: conclusion}
+	}
+	const replaced = "no failing run found for PR #9: run 1 failed, but a newer run of the same workflow and event replaced it"
+	for _, tc := range []struct {
+		name   string
+		runs   []apiRun // the newest first, as the API returns them
+		pr     int64    // the run --pr takes; 0 = none
+		miss   string   // the message when it takes none
+		branch int64    // the run --branch takes
+	}{
+		{"an older red run, a newer green one",
+			list(done(2, gate, "pull_request", "success"), done(1, gate, "pull_request", "failure")), 0, replaced, 1},
+		{"an older red run, a newer one that has not finished",
+			list(apiRun{ID: 2, WorkflowID: gate, Event: "pull_request", Status: "queued"}, done(1, gate, "pull_request", "failure")), 0, replaced, 1},
+		{"an older red run, a newer cancelled one",
+			list(done(2, gate, "pull_request", "cancelled"), done(1, gate, "pull_request", "failure")), 0, replaced, 1},
+		{"an older green run, a newer red one",
+			list(done(2, gate, "pull_request", "failure"), done(1, gate, "pull_request", "success")), 2, "", 2},
+		{"a red run on each side of a green one",
+			list(done(3, gate, "pull_request", "failure"), done(2, gate, "pull_request", "success"), done(1, gate, "pull_request", "failure")), 3, "", 3},
+		{"a replaced red run beside a red run of another workflow",
+			list(done(3, gate, "pull_request", "success"), done(2, gate, "pull_request", "failure"), done(1, ci, "pull_request", "failure")), 1, "", 2},
+		{"a newer green run that another event started",
+			list(done(2, gate, "pull_request", "success"), done(1, gate, "push", "failure")), 1, "", 1},
+		{"a newer green run of another workflow",
+			list(done(2, ci, "pull_request", "success"), done(1, gate, "pull_request", "failure")), 1, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/pulls/9") {
+					_, _ = io.WriteString(w, `{"head":{"sha":"abc","ref":"feature"}}`)
+					return
+				}
+				runs := tc.runs
+				if want := r.URL.Query().Get("status"); want != "" {
+					runs = slices.DeleteFunc(slices.Clone(runs), func(r apiRun) bool { return r.Conclusion != want })
+				}
+				_ = json.NewEncoder(w).Encode(apiRunList{TotalCount: len(runs), Runs: runs})
+			}))
+			defer srv.Close()
+			c := testClient(srv)
+
+			for name, resolve := range map[string]func(context.Context, Target) (model.Run, error){
+				"ResolveRun": c.ResolveRun, "ResolveRedRun": c.ResolveRedRun,
+			} {
+				if run, err := resolve(context.Background(), Target{Branch: "feature"}); err != nil || run.ID != tc.branch {
+					t.Errorf("%s by branch = (run %d, %v), want run %d", name, run.ID, err, tc.branch)
+				}
+				run, err := resolve(context.Background(), Target{PR: 9})
+				if tc.pr != 0 {
+					if err != nil || run.ID != tc.pr {
+						t.Errorf("%s by PR = (run %d, %v), want run %d", name, run.ID, err, tc.pr)
+					}
+					continue
+				}
+				if ce := core.AsError(err); ce == nil || ce.Code != core.CodeNoFailure || ce.Msg != tc.miss {
+					t.Errorf("%s by PR = (run %d, %v), want code 1 with %q", name, run.ID, err, tc.miss)
+				}
+			}
+		})
 	}
 }
 
@@ -138,9 +214,6 @@ func TestResolveRedRunByPRAndBranchTakesOnlyAFailure(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/pulls/9") {
 			_, _ = io.WriteString(w, `{"head":{"sha":"abc","ref":"feature"}}`)
 			return
-		}
-		if got := r.URL.Query().Get("status"); got != "failure" {
-			t.Errorf("asked for status %q, want failure", got)
 		}
 		_, _ = io.WriteString(w, `{"total_count":2,"workflow_runs":[
 			{"id":3,"status":"completed","conclusion":"cancelled"},

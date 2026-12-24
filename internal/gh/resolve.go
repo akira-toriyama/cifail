@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/akira-toriyama/cifail/internal/core"
+	"github.com/akira-toriyama/cifail/internal/current"
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
@@ -56,7 +57,8 @@ type apiPull struct {
 }
 
 // ResolveRun returns the target's newest run that concluded `failure`, and a
-// core.CodeNoFailure error when there is none.
+// core.CodeNoFailure error when there is none. For PR and for Branch that is not the
+// same question: see countedFailure and latestFailure.
 func (c *Client) ResolveRun(ctx context.Context, t Target) (model.Run, error) {
 	return c.resolveRun(ctx, t, "failure")
 }
@@ -87,14 +89,10 @@ func (c *Client) resolveRun(ctx context.Context, t Target, accepted ...string) (
 		return toRun(r), nil
 
 	case t.PR != 0:
-		sha, err := c.PullHeadSHA(ctx, t.PR)
-		if err != nil {
-			return model.Run{}, err
-		}
-		return c.latestFailure(ctx, url.Values{"head_sha": {sha}}, fmt.Sprintf("PR #%d", t.PR))
+		return c.countedFailure(ctx, t.PR)
 
 	case t.Branch != "":
-		return c.latestFailure(ctx, url.Values{"branch": {t.Branch}}, fmt.Sprintf("branch %q", t.Branch))
+		return c.latestFailure(ctx, t.Branch)
 
 	default:
 		return model.Run{}, core.Usagef("no target: pass --run, --pr, or --branch (or run inside a repo checkout)")
@@ -166,23 +164,50 @@ func (c *Client) ResolveCommit(ctx context.Context, ref string) (string, error) 
 	return commit.SHA, nil
 }
 
-// latestFailure has the server filter by status, so that newer runs that did not fail
-// cannot fill the page and hide an older failure.
-func (c *Client) latestFailure(ctx context.Context, filter url.Values, desc string) (model.Run, error) {
-	filter.Set("status", "failure")
-	filter.Set("per_page", "30")
+// countedFailure returns the newest failed run on the head commit of a pull request, out
+// of the runs that `wait` judges the commit by. A failed run that a newer run replaced is
+// no answer: GitHub, prq and `wait` can all call the pull request green next to it. The
+// list is not filtered by status, because a list of failures does not show the newer run.
+func (c *Client) countedFailure(ctx context.Context, pr int) (model.Run, error) {
+	sha, err := c.PullHeadSHA(ctx, pr)
+	if err != nil {
+		return model.Run{}, err
+	}
+	runs, err := c.runsForSHA(ctx, sha)
+	if err != nil {
+		return model.Run{}, err
+	}
+	counted := current.Of(runs, func(r apiRun) current.Run {
+		return current.Run{ID: r.ID, WorkflowID: r.WorkflowID, Event: r.Event}
+	})
+	if i := slices.IndexFunc(counted, runFailed); i >= 0 {
+		return toRun(counted[i]), nil
+	}
+	if i := slices.IndexFunc(runs, runFailed); i >= 0 {
+		return model.Run{}, core.NoFailuref("no failing run found for PR #%d: run %d failed, but a newer run of the same workflow and event replaced it", pr, runs[i].ID)
+	}
+	return model.Run{}, core.NoFailuref("no failing run found for PR #%d", pr)
+}
+
+// latestFailure returns the newest failed run in the history of a branch, whatever ran
+// after it on the same commit or a later one. It keeps a run that countedFailure leaves
+// out: without it the answer would be an older failure, and not that there is none. The
+// server filters by status, so that newer runs that did not fail cannot fill the page and
+// hide the failure.
+func (c *Client) latestFailure(ctx context.Context, branch string) (model.Run, error) {
+	v := url.Values{"branch": {branch}, "status": {"failure"}, "per_page": {"30"}}
 	var list apiRunList
-	if err := c.getJSON(ctx, c.repoPath("/actions/runs?"+filter.Encode()), &list); err != nil {
+	if err := c.getJSON(ctx, c.repoPath("/actions/runs?"+v.Encode()), &list); err != nil {
 		return model.Run{}, err
 	}
 	// The API returns the newest run first.
-	for _, r := range list.Runs {
-		if r.Status == "completed" && r.Conclusion == "failure" {
-			return toRun(r), nil
-		}
+	if i := slices.IndexFunc(list.Runs, runFailed); i >= 0 {
+		return toRun(list.Runs[i]), nil
 	}
-	return model.Run{}, core.NoFailuref("no failing run found for %s", desc)
+	return model.Run{}, core.NoFailuref("no failing run found for branch %q", branch)
 }
+
+func runFailed(r apiRun) bool { return r.Status == "completed" && r.Conclusion == "failure" }
 
 func toRun(r apiRun) model.Run {
 	return model.Run{

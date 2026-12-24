@@ -7,11 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/akira-toriyama/cifail/internal/core"
+	"github.com/akira-toriyama/cifail/internal/current"
 	"github.com/akira-toriyama/cifail/internal/model"
 )
 
@@ -28,7 +28,7 @@ const (
 // RunState is wait's own type, so that wait does not import gh.
 type RunState struct {
 	ID           int64
-	WorkflowID   int64 // with Event, what started the run: see current
+	WorkflowID   int64 // with Event, what started the run: see current.Of
 	CheckSuiteID int64 // the check suite the run reports into
 	Name         string
 	Status       string // queued | in_progress | completed
@@ -151,7 +151,7 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 type state struct {
 	sha  string
 	runs []RunState
-	// replaced is how many listed runs current left out of runs.
+	// replaced is how many listed runs current.Of left out of runs.
 	replaced    int
 	seenRuns    bool
 	failedPolls int // transient failures since the last poll that succeeded
@@ -175,7 +175,10 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 	if err != nil {
 		return nil, err
 	}
-	runs, replaced := current(listed)
+	runs := current.Of(listed, func(r RunState) current.Run {
+		return current.Run{ID: r.ID, WorkflowID: r.WorkflowID, Event: r.Event}
+	})
+	replaced := len(listed) - len(runs)
 	// The run list is a search and can lag: a queued run was missing from it
 	// for minutes while every listed run was green (chord pull request 245,
 	// 2026-12-07), and wait reported success. So before a list with nothing
@@ -307,36 +310,11 @@ func allCompleted(runs []RunState) bool {
 	return true
 }
 
-// current leaves out the runs that a newer run has replaced, and counts them. A
-// commit keeps every run it ever had: a label or an edited title starts a second
-// run of a workflow on the same commit. Of the runs that one event started of one
-// workflow, GitHub decides a merge by the newest alone, and so does prq, which
-// measured it (docs/design.md §2.2 of prq). wait groups the runs the same way, so
-// that the two do not disagree about one commit. Newest is by run id: a re-run
-// keeps its id, so re-running an older run does not make it count again. A run
-// with no workflow id is an unlisted one, which replaces nothing and is never
-// replaced.
-func current(runs []RunState) (cur []RunState, replaced int) {
-	type source struct {
-		workflow int64
-		event    string
-	}
-	newest := map[source]int64{}
-	for _, r := range runs {
-		src := source{r.WorkflowID, r.Event}
-		newest[src] = max(newest[src], r.ID)
-	}
-	cur = slices.DeleteFunc(slices.Clone(runs), func(r RunState) bool {
-		return r.WorkflowID != 0 && r.ID < newest[source{r.WorkflowID, r.Event}]
-	})
-	return cur, len(runs) - len(cur)
-}
-
 // withUnlisted appends to runs one Unlisted RunState per suite that no run in
 // listed reports into: a run the commit has and the run list does not show. Its
 // state is the suite's, and its start is the suite's creation, so the deadline
 // counts it like any other unfinished run. listed is every run the list returned,
-// because a run that current left out still has its suite.
+// because a run that current.Of left out still has its suite.
 func withUnlisted(runs, listed []RunState, suites []Suite) []RunState {
 	known := make(map[int64]bool, len(listed))
 	for _, r := range listed {

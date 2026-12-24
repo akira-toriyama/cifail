@@ -32,6 +32,10 @@ func newDeltaCmd() *cobra.Command {
 			"resolved action SHAs and runner image (drift no text diff can catch), and the\n" +
 			"jobs that newly fail. When both runs share the same commit, commit_range is\n" +
 			"omitted and the note pivots to environment drift.\n\n" +
+			"--pr and --branch anchor on the run that `cifail` takes for them: see\n" +
+			"`cifail --help`. When a newer run of the same workflow and event has replaced the\n" +
+			"failed run of a pull request, there is none: the exit code is 1, and the error\n" +
+			"names the failed run, which you can pass as the run-id.\n\n" +
 			"Any produced report exits 0 — including degraded ones (no earlier green\n" +
 			"run in retention, expired logs); branch on the JSON fields. 1 means the target\n" +
 			"run was not red / not found, 2 usage, 3 API/IO.",
