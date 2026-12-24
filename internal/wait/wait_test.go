@@ -962,3 +962,155 @@ type loglessOutage struct{ *scriptedPoller }
 func (*loglessOutage) Excerpts(context.Context, int64) (*model.Result, error) {
 	return &model.Result{Note: "no log excerpts"}, errBadGateway
 }
+
+// startedAgain answers the first n requests for the log of run id as GitHub does for a
+// run that is going: someone started it again after the poll listed it as failed. With a
+// negative n it never stops.
+type startedAgain struct {
+	*fakePoller
+	id int64
+	n  int
+}
+
+func (p *startedAgain) Excerpts(ctx context.Context, id int64) (*model.Result, error) {
+	if id != p.id || p.n == 0 {
+		return p.fakePoller.Excerpts(ctx, id)
+	}
+	p.n--
+	p.excerptCalls = append(p.excerptCalls, id)
+	return nil, &core.UnfinishedRunError{Err: core.NoFailuref("run %d has not finished", id), Status: "queued"}
+}
+
+// A rerun between the poll and the request for the log ended the wait with the error of
+// that request, which the command turned into exit 1: the code of a red CI, for a run
+// that was going (found in the review of cifail#98, 2026-12-24).
+func TestARedRunStartedAgainBeforeItsLogIsWaitedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		end        string
+		conclusion string
+		exit       core.Code
+		jobs       int
+		asked      []int64
+	}{
+		{"the new attempt passes", "success", "success", core.CodeOK, 0, []int64{1}},
+		{"the new attempt fails", "failure", "failure", core.Code(1), 1, []int64{1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &startedAgain{id: 1, n: 1, fakePoller: &fakePoller{
+				polls:    [][]RunState{{completed(1, "ci", "failure")}, {running(1, "ci")}, {completed(1, "ci", tc.end)}},
+				excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+			}}
+			v, err := Run(context.Background(), p, newClock(), opts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Status != "completed" || v.Conclusion != tc.conclusion || ExitCode(v) != tc.exit || len(v.Runs[0].Jobs) != tc.jobs {
+				t.Errorf("got %+v (exit %d), want %s with %d job(s)", v, ExitCode(v), tc.conclusion, tc.jobs)
+			}
+			if !slices.Equal(p.excerptCalls, tc.asked) {
+				t.Errorf("asked for the logs of %v, want %v", p.excerptCalls, tc.asked)
+			}
+		})
+	}
+}
+
+// The commit is red by run 1 whatever the rerun of run 2 does, and the wait still goes
+// on: a verdict reports runs that have finished.
+func TestOneOfTwoRedRunsStartedAgainIsWaitedFor(t *testing.T) {
+	red := completed(1, "ci", "failure")
+	p := &startedAgain{id: 2, n: 1, fakePoller: &fakePoller{
+		polls:    [][]RunState{{red, completed(2, "lint", "failure")}, {red, running(2, "lint")}, {red, completed(2, "lint", "success")}},
+		excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+	}}
+	clk := newClock()
+	v, err := Run(context.Background(), p, clk, opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "failure" || len(v.Runs[0].Jobs) != 1 || v.Runs[1].Conclusion != "success" {
+		t.Errorf("got %+v, want the failure of run 1 with its job, beside the new attempt of run 2", v)
+	}
+	if len(clk.slept) != 2 {
+		t.Errorf("slept %v, want the two polls that the new attempt took", clk.slept)
+	}
+	// The log of run 1 is read again with the last poll: run 1 can be started again too.
+	if want := []int64{1, 2, 1}; !slices.Equal(p.excerptCalls, want) {
+		t.Errorf("asked for the logs of %v, want %v", p.excerptCalls, want)
+	}
+}
+
+// The wait that goes on has the limits of any other. The run list here never shows the
+// rerun, so every poll finds the run started again.
+func TestARunStartedAgainEndsTheCallAtItsCeiling(t *testing.T) {
+	old := completed(1, "ci", "failure")
+	old.StartedAt = epoch.Add(-time.Hour) // longer ago than the deadline allows
+	p := &startedAgain{id: 1, n: -1, fakePoller: &fakePoller{polls: [][]RunState{{old}}}}
+	clk := newClock()
+	o := opts()
+	o.MaxBlock = 30 * time.Second
+	v, err := Run(context.Background(), p, clk, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" || ExitCode(v) != core.CodeNotConcluded {
+		t.Fatalf("got %+v (exit %d), want pending and 124", v, ExitCode(v))
+	}
+	if r := v.Runs[0]; r.Status != "queued" || r.Conclusion != "" {
+		t.Errorf("run = %+v, want it queued, as GitHub gave it", r)
+	}
+	if want := repeat(10*time.Second, 3); !slices.Equal(clk.slept, want) || len(p.excerptCalls) != 4 {
+		t.Errorf("slept %v and asked for the log %d times, want %v and once per poll", clk.slept, len(p.excerptCalls), want)
+	}
+}
+
+// --timeout counts from the start of the new attempt, as it does for a rerun that the
+// run list shows.
+func TestTheDeadlineCountsFromTheAttemptThatIsGoing(t *testing.T) {
+	old := completed(1, "ci", "failure")
+	old.StartedAt = epoch.Add(-time.Hour)
+	again := running(1, "ci")
+	again.StartedAt = epoch.Add(5 * time.Second)
+	p := &startedAgain{id: 1, n: 1, fakePoller: &fakePoller{polls: [][]RunState{{old}, {again}}}}
+	clk := newClock()
+	o := opts()
+	o.Timeout = time.Minute
+	v, err := Run(context.Background(), p, clk, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "timed_out" || v.ElapsedS != 65 {
+		t.Errorf("got %+v, want timed_out 65 seconds into the new attempt", v)
+	}
+}
+
+// The log could not be fetched at one poll, and at the next the run had been started
+// again. The red verdict kept from the first poll answers for an attempt that is over.
+func TestARunStartedAgainDropsTheVerdictKeptForAnOutage(t *testing.T) {
+	p := &againAfterAFailedLog{scriptedPoller: &scriptedPoller{
+		fakePoller: &fakePoller{polls: [][]RunState{{completed(1, "ci", "failure")}}},
+		script:     []error{nil, nil, errBadGateway},
+	}}
+	o := opts()
+	o.MaxBlock = 25 * time.Second
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" || v.Runs[0].Status != "queued" {
+		t.Errorf("got %+v, want pending on the queued run", v)
+	}
+}
+
+type againAfterAFailedLog struct {
+	*scriptedPoller
+	asked int
+}
+
+func (p *againAfterAFailedLog) Excerpts(context.Context, int64) (*model.Result, error) {
+	p.asked++
+	if p.asked == 1 {
+		return &model.Result{Note: "no log excerpts"}, errBadGateway
+	}
+	return nil, &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished"), Status: "queued"}
+}

@@ -56,8 +56,8 @@ internal/version      → build version/commit/date (ldflags-injected)
 
 素の `cifail --run` は、まだ終わっていない run でも、落ちた job があれば `0` を返し、その job だけを出す。prq は、
 run が終わる前でも、落ちた check に `cifail --run <id>` を示す。落ちた job がまだ無ければ、`flake` や `delta` と同じ
-message で `1` を返す。`gh` は、終わっていない run を `gh.UnfinishedRunError` で返し、`collect` だけがそれを受けて
-job を見る。終わっていない run の log の archive は 404 なので、落ちた job の log は job の id で取る。`note` の
+message で `1` を返す。`gh` は、終わっていない run を `core.UnfinishedRunError` で返し、`collect.Collect` がそれを
+受けて job を見る。終わっていない run の log の archive は 404 なので、落ちた job の log は job の id で取る。`note` の
 終わっていない job の数は、GitHub が一覧に出している job を数えたものである。`needs` でほかの job を待つ job は、
 その job が終わるまで一覧に出ない（どちらも 2026-12-24 に glyph-livefire の run 51541689350 と 51541689490 で
 測定）。
@@ -92,6 +92,14 @@ GitHub の rate limit は、`wait` では exit `3` にならない。`internal/g
 `collect.Collect` を使い、exit `3` のままにする。log を出すことだけが仕事なので、log の取得に失敗したときの空の抜粋を
 exit `0` で返さない。GitHub に log が無い job（archive に無く、id でも 404 か 410）は、取得の失敗ではない。抜粋を空に
 して exit `0` で返し、`note` に job の名前を書く。
+
+`wait` は、赤で終わった run の log を取りに行ったときに、その run が終わっていなければ、verdict を出さずに待ちに戻る。
+poll は run の一覧を先に読み、赤い run の log をその後に取るので、その間に run が走り直されることがある。`gh` は
+それを `core.UnfinishedRunError` で返し、`collect.CollectPartial` は job を読まずにそのまま返す。新しい attempt で
+すでに落ちた job があっても同じである。赤い run がほかに残っていても待つ。verdict が報告するのは、終わった run だけで
+ある。`wait` は、その run を、次の poll までは開始時刻の無い run として持つ。手元の開始時刻は落ちた attempt のもので、
+`--timeout` をそこから数えると、古い run を走り直しただけで `timed_out` になる。本物の run での測定は README の
+「`cifail wait`」にある。
 
 `wait` は、run の一覧だけを信じて待ちを終えることはしない。`head_sha` で絞った一覧は、その commit の queued の run を
 落とすことがあり（1 回測定: chord の pull request 245、2026-12-07）、それが緑と読まれた。一覧の run がすべて完了すると、

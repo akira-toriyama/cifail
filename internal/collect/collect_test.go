@@ -370,7 +370,7 @@ func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 // such a run answers 404, so asking for it would end the collection (glyph-livefire run
 // 51541689350, 2026-12-24).
 func TestCollectReadsTheFailedJobsOfAnUnfinishedRun(t *testing.T) {
-	unfinished := &gh.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished: `cifail wait --run 1` waits for it")}
+	unfinished := &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished: `cifail wait --run 1` waits for it")}
 	red := gh.JobResult{ID: 9, Name: "red", Status: "completed", Conclusion: "failure"}
 	for _, tc := range []struct {
 		name string
@@ -410,7 +410,7 @@ func TestCollectReadsTheFailedJobsOfAnUnfinishedRun(t *testing.T) {
 }
 
 func TestCollectLeavesAnUnfinishedRunWithoutAFailedJobToItsError(t *testing.T) {
-	unfinished := &gh.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}
+	unfinished := &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}
 	f := fakeGH{
 		run:        model.Run{ID: 1, Status: "in_progress"},
 		resolveErr: unfinished,
@@ -419,6 +419,23 @@ func TestCollectLeavesAnUnfinishedRunWithoutAFailedJobToItsError(t *testing.T) {
 	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
 	if res != nil || !errors.Is(err, unfinished) || core.ExitCode(err) != int(core.CodeNoFailure) {
 		t.Fatalf("got (%+v, %v), want only the error of the unfinished run, with code 1", res, err)
+	}
+}
+
+// wait asks about a run that a poll showed finished. One that has not finished was
+// started again since, and the job that has failed in it is not the answer.
+func TestCollectPartialLeavesAnUnfinishedRunWithAFailedJobToItsError(t *testing.T) {
+	unfinished := &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished"), Status: "in_progress"}
+	f := fakeGH{
+		run:        model.Run{ID: 1, Status: "in_progress"},
+		resolveErr: unfinished,
+		failedJobs: []gh.FailedJob{{ID: 9, Name: "red", Conclusion: "failure"}},
+		allJobs:    []gh.JobResult{{ID: 8, Name: "build", Status: "in_progress"}, {ID: 9, Name: "red", Status: "completed", Conclusion: "failure"}},
+		logsByID:   map[int64]string{9: "##[error]boom"},
+	}
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), true)
+	if res != nil || !errors.Is(err, unfinished) {
+		t.Fatalf("got (%+v, %v), want only the error of the unfinished run", res, err)
 	}
 }
 

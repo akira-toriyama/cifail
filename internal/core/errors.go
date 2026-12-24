@@ -59,6 +59,20 @@ type TransientError struct{ Err *Error }
 func (e *TransientError) Error() string { return e.Err.Error() }
 func (e *TransientError) Unwrap() error { return e.Err }
 
+// UnfinishedRunError is the soft miss for a run named by its id that has not finished.
+// Status is the one GitHub gives the run, such as queued. It is typed because two callers
+// do not exit on it. A job of such a run can have failed already, and `cifail --run`
+// prints the log of that job. `wait` asks about a run only after a poll showed it
+// finished, so there the error says that the run was started again, and `wait` goes on
+// waiting. Every other caller exits on the wrapped Error.
+type UnfinishedRunError struct {
+	Err    *Error
+	Status string
+}
+
+func (e *UnfinishedRunError) Error() string { return e.Err.Error() }
+func (e *UnfinishedRunError) Unwrap() error { return e.Err }
+
 func Usagef(format string, a ...any) *Error {
 	return &Error{Code: CodeUsage, Msg: fmt.Sprintf(format, a...)}
 }
