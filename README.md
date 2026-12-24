@@ -346,10 +346,20 @@ completes, and makes the verdict red if it fails. In JSON such a run has
 check. A sha that GitHub does not hold (a commit that was not pushed, or one of
 another repository) exits `2`.
 
-A single call blocks at most ~9 minutes (under an agent shell's process limit);
-for longer runs it returns `pending` and you re-run `cifail wait` to continue —
-the elapsed seconds are measured from the run's start, so they stay accurate
-across re-runs.
+One call waits 9 minutes by default, which is under the 10 minutes after which
+an agent's shell kills a command. If the runs go on, the call returns `pending`,
+and running the same command again continues the wait: the elapsed seconds are
+measured from the run's start, so they stay accurate across calls.
+`--max-block` sets how long one call waits, for a caller that lets a command run
+longer, such as a background job. `--timeout` is another limit: the deadline of
+the runs, counted from the start of the earliest unfinished run and not from the
+call. A call ends at whichever of the two comes first.
+`TestMaxBlockIsHowLongOneCallWaits` holds both limits to this on a clock that
+the test moves. On 2026-12-24, on
+[run 51595384228](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51595384228)
+of glyph-livefire, which has a job that no runner takes, a call without
+`--max-block` returned `pending` after 542 seconds, and a call with
+`--max-block 11m` after 661.
 
 The targets, the flags and the exit codes: `cifail wait --help`.
 

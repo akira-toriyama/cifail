@@ -77,6 +77,11 @@ message で `1` を返す。`gh` は、終わっていない run を `core.Unfin
 意味する。`wait` は、exit が 0 でないときも、`core.Error.Silent` によって verdict を **stdout** に書く（stderr の
 envelope は無い）。
 
+1 回の呼び出しが待つ長さ（`--max-block`、既定は `wait.DefaultMaxBlock` の 9 分）と、run の deadline（`--timeout`）は
+別の上限で、先に来たほうが呼び出しを終える。既定の 9 分は、agent の shell が command を 10 分で切る前に `pending` を
+返すための値である。長く待てる呼び出し側だけが `--max-block` を延ばす。`--timeout` の意味は変えない。
+`--timeout 120m` を付けて、9 分ごとに返る呼び出しを打ち直す使い方がある。
+
 GitHub の rate limit は、`wait` では exit `3` にならない。`internal/gh` がそれを、reset の時刻を持つ
 `core.RateLimitError` として返し、`wait.Run` がその時刻まで sleep する。対象を loop の中で `Poller.Target` を通して
 解決するのは、このためである。`--pr` と短い `--sha` も request を使うので、loop の前に出した request は失敗する

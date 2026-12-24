@@ -23,6 +23,7 @@ var (
 	waitRun      int64
 	waitPR       int
 	waitTimeout  time.Duration
+	waitMaxBlock time.Duration
 	waitInterval time.Duration
 	waitBudget   int
 	waitContext  int
@@ -54,15 +55,19 @@ func newWaitCmd() *cobra.Command {
 			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
 			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
 			"of the three needs a checkout.\n\n" +
-			"A single call blocks at most ~9m (under the agent shell's limit); if CI is\n" +
-			"still running it prints conclusion=pending and exits 124 — re-run the same\n" +
-			"command to resume (elapsed is measured from the run's start, so it stays\n" +
-			"accurate across re-runs).\n\n" +
-			"--timeout counts from the start of the earliest run that has not finished, not\n" +
-			"from this call, so calling wait again does not extend the deadline. When that\n" +
-			"run has been going for 10m, --timeout 9m does not wait: wait polls once, prints\n" +
-			"conclusion=timed_out and exits 124. To keep waiting, give a --timeout longer\n" +
-			"than that run has been going.\n\n" +
+			"--max-block is how long this one call waits, 9m by default. If CI is still\n" +
+			"running then, the call prints conclusion=pending and exits 124: run the same\n" +
+			"command again to resume (elapsed is measured from the run's start, so it\n" +
+			"stays accurate across re-runs). The default is under the 10m after which an\n" +
+			"agent's shell kills a command. Give a longer --max-block only where the\n" +
+			"caller lets a command run that long: a call that is killed prints no verdict.\n\n" +
+			"--timeout is the deadline of the runs, not of the call. It counts from the\n" +
+			"start of the earliest run that has not finished, so calling wait again does\n" +
+			"not extend it. When that run has been going for 10m, --timeout 9m does not\n" +
+			"wait: wait polls once, prints conclusion=timed_out and exits 124. To keep\n" +
+			"waiting, give a --timeout longer than that run has been going.\n\n" +
+			"A call ends at whichever of the two comes first. So a --max-block longer\n" +
+			"than the default --timeout of 30m needs a longer --timeout too.\n\n" +
 			"A GitHub rate limit does not end the wait: it sleeps until the reset, and a\n" +
 			"verdict printed before then says when that is. Nor does a poll that fails on\n" +
 			"a 5xx answer, a lost connection or a timeout: wait polls again, and exits 3\n" +
@@ -76,7 +81,9 @@ func newWaitCmd() *cobra.Command {
 			"  cifail wait --pr 42 -R owner/repo\n\n" +
 			"  # one run by id: a dispatched workflow, a rerun, a release\n" +
 			"  cifail wait --run 28083877791 -R owner/repo\n\n" +
-			"  # a longer deadline and a tighter budget, as compact JSON\n" +
+			"  # one call of up to an hour, where the caller lets a command run that long\n" +
+			"  cifail wait --pr 42 --max-block 60m --timeout 60m\n\n" +
+			"  # a shorter deadline and a tighter budget, as compact JSON\n" +
 			"  cifail wait --timeout 20m --budget-bytes 4096 --ndjson",
 		Args:          waitArgs,
 		SilenceUsage:  true,
@@ -89,6 +96,7 @@ func newWaitCmd() *cobra.Command {
 	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
 	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
 	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline, counted from the start of the earliest unfinished run, not from this call")
+	f.DurationVar(&waitMaxBlock, "max-block", wait.DefaultMaxBlock, "how long this one call waits before it prints conclusion=pending and exits 124")
 	f.DurationVar(&waitInterval, "interval", 0, "pause between polls (default: 10s, then 30s once the runs are 2m old and 1m once they are 10m old)")
 	f.IntVar(&waitBudget, "budget-bytes", extract.Default().BudgetBytes, "byte budget for the kept log excerpts (per failing run)")
 	f.IntVar(&waitContext, "context", extract.Default().Context, "lines of context kept around each matched error line")
@@ -116,6 +124,9 @@ func runWait(cmd *cobra.Command, args []string) error {
 	}
 	if waitTimeout <= 0 {
 		return core.Usagef("--timeout must be positive, got %s", waitTimeout)
+	}
+	if waitMaxBlock <= 0 {
+		return core.Usagef("--max-block must be positive, got %s", waitMaxBlock)
 	}
 	if waitInterval < 0 {
 		return core.Usagef("--interval must not be negative, got %s", waitInterval)
@@ -149,7 +160,7 @@ func runWait(cmd *cobra.Command, args []string) error {
 
 	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun}, realClock{}, wait.Options{
 		Timeout: waitTimeout, Interval: waitInterval,
-		MaxBlock: wait.DefaultMaxBlock, StartupGrace: wait.DefaultStartupGrace,
+		MaxBlock: waitMaxBlock, StartupGrace: wait.DefaultStartupGrace,
 	})
 	if err != nil {
 		return interruptOr(ctx, err)

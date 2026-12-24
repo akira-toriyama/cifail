@@ -1325,3 +1325,74 @@ func TestCancelledDuringRecheckReturnsCtxErr(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+// finishing lists one run, which is going until the clock reaches done.
+type finishing struct {
+	*fakePoller
+	clk  *fakeClock
+	done time.Time
+}
+
+func (p *finishing) Runs(context.Context) ([]RunState, error) {
+	if p.clk.Now().Before(p.done) {
+		return []RunState{running(1, "ci")}, nil
+	}
+	return []RunState{completed(1, "ci", "success")}, nil
+}
+
+// MaxBlock is what `--max-block` sets. A call returned pending after 9 minutes whatever
+// the deadline was, and 822 of the 3,261 calls of one week ended that way (2026-12-17
+// to 24, counted for projects task t-1c3j).
+func TestMaxBlockIsHowLongOneCallWaits(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		maxBlock   time.Duration
+		timeout    time.Duration
+		conclusion string
+		elapsed    int
+	}{
+		{"the default returns pending after 9 minutes", DefaultMaxBlock, 2 * time.Hour, "pending", 540},
+		{"a longer one waits for a run that takes 20 minutes", 30 * time.Minute, 2 * time.Hour, "success", 1200},
+		{"a longer one returns pending when it has passed", 15 * time.Minute, 2 * time.Hour, "pending", 900},
+		{"the deadline still ends the call when it comes first", 30 * time.Minute, 12 * time.Minute, "timed_out", 720},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newClock()
+			p := &finishing{fakePoller: &fakePoller{}, clk: clk, done: epoch.Add(20 * time.Minute)}
+			o := opts()
+			o.Interval, o.MaxBlock, o.Timeout = 0, tc.maxBlock, tc.timeout
+			v, err := Run(context.Background(), p, clk, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion || v.ElapsedS != tc.elapsed {
+				t.Errorf("got %s after %ds, want %s after %ds", v.Conclusion, v.ElapsedS, tc.conclusion, tc.elapsed)
+			}
+			if waited := int(clk.Now().Sub(epoch).Seconds()); waited != tc.elapsed {
+				t.Errorf("the call took %ds, want %ds", waited, tc.elapsed)
+			}
+		})
+	}
+}
+
+// With the default ceiling a reset 50 minutes away ends the call (see
+// TestRateLimitOutlastsTheCall). A longer ceiling sleeps until the reset and polls on.
+func TestALongerMaxBlockSleepsThroughARateLimit(t *testing.T) {
+	clk := newClock()
+	p := &fakePoller{
+		polls: [][]RunState{{running(1, "ci")}, {completed(1, "ci", "success")}},
+		clk:   clk, limitFrom: epoch.Add(5 * time.Second), limitTo: epoch.Add(50 * time.Minute),
+	}
+	o := opts()
+	o.MaxBlock, o.Timeout = time.Hour, 2*time.Hour
+	v, err := Run(context.Background(), p, clk, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "success" {
+		t.Errorf("conclusion = %q, want success", v.Conclusion)
+	}
+	if want := []time.Duration{10 * time.Second, 50*time.Minute - 9*time.Second}; !slices.Equal(clk.slept, want) {
+		t.Errorf("slept = %v, want %v", clk.slept, want)
+	}
+}

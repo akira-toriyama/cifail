@@ -16,6 +16,7 @@ import (
 
 	"github.com/akira-toriyama/cifail/internal/core"
 	"github.com/akira-toriyama/cifail/internal/gh"
+	"github.com/akira-toriyama/cifail/internal/wait"
 	"github.com/spf13/cobra"
 )
 
@@ -52,18 +53,19 @@ func TestFinishNonSilentWritesEnvelope(t *testing.T) {
 func TestRunWaitRejectsBadFlags(t *testing.T) {
 	withWaitFlags(t)
 	cases := []struct {
-		name              string
-		budget, ctx       int
-		timeout, interval time.Duration
+		name                        string
+		budget, ctx                 int
+		timeout, maxBlock, interval time.Duration
 	}{
-		{"budget", 0, 0, time.Minute, time.Second},
-		{"context", 8192, -1, time.Minute, time.Second},
-		{"timeout", 8192, 0, 0, time.Second},
-		{"interval", 8192, 0, time.Minute, -time.Second},
+		{"budget", 0, 0, time.Minute, time.Minute, time.Second},
+		{"context", 8192, -1, time.Minute, time.Minute, time.Second},
+		{"timeout", 8192, 0, 0, time.Minute, time.Second},
+		{"max-block", 8192, 0, time.Minute, 0, time.Second},
+		{"interval", 8192, 0, time.Minute, time.Minute, -time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			waitBudget, waitContext, waitTimeout, waitInterval = tc.budget, tc.ctx, tc.timeout, tc.interval
+			waitBudget, waitContext, waitTimeout, waitMaxBlock, waitInterval = tc.budget, tc.ctx, tc.timeout, tc.maxBlock, tc.interval
 			err := runWait(nil, nil)
 			var ce *core.Error
 			if !errors.As(err, &ce) || ce.Code != core.CodeUsage {
@@ -297,6 +299,11 @@ func waitOnRun7(t *testing.T, f *fakeGitHub) (stdout string, err error) {
 // out the token are replaced.
 func runCifail(t *testing.T, f *fakeGitHub, args ...string) (stdout string, err error) {
 	t.Helper()
+	return runCifailContext(context.Background(), t, f, args...)
+}
+
+func runCifailContext(ctx context.Context, t *testing.T, f *fakeGitHub, args ...string) (stdout string, err error) {
+	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho token\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -312,7 +319,7 @@ func runCifail(t *testing.T, f *fakeGitHub, args ...string) (stdout string, err 
 	cmd := newRootCmd()
 	t.Cleanup(func() { newRootCmd() })
 	cmd.SetArgs(args)
-	err = cmd.ExecuteContext(context.Background())
+	err = cmd.ExecuteContext(ctx)
 	return buf.String(), err
 }
 
@@ -673,6 +680,22 @@ func TestWaitGivesUpOnTheAPI(t *testing.T) {
 	}
 }
 
+// The whole command on a run that does not finish: --max-block ends the call. Without
+// the flag the call lasts 9 minutes, and the context ends a call that waits that long,
+// with exit 130.
+func TestMaxBlockEndsTheCall(t *testing.T) {
+	if got, want := newWaitCmd().Flags().Lookup("max-block").DefValue, wait.DefaultMaxBlock.String(); got != want {
+		t.Errorf("the default of --max-block is %s, want %s", got, want)
+	}
+	f := &fakeGitHub{answers: map[string][]answer{runPath: {runIs("in_progress", "")}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	stdout, err := runCifailContext(ctx, t, f, "wait", "-R", "o/r", "--run", "7", "--interval", "1ms", "--max-block", "20ms")
+	if code := core.ExitCode(err); code != int(core.CodeNotConcluded) || !strings.HasPrefix(stdout, "pending · 1 run · ") {
+		t.Errorf("exit = %d (%v), stdout = %q, want 124 and a pending verdict", code, err, stdout)
+	}
+}
+
 // Right after a push, `wait --pr` printed the red verdict of the commit before it
 // (dotfiles#530, 2026-12-23).
 func TestPRFollowsAPushTheAPIHasNotSeen(t *testing.T) {
@@ -749,7 +772,7 @@ func withWaitFlags(t *testing.T) {
 func resetWaitFlags() {
 	waitRepo = ""
 	waitBudget, waitContext = 4096, 3
-	waitTimeout, waitInterval = time.Minute, time.Second
+	waitTimeout, waitMaxBlock, waitInterval = time.Minute, time.Minute, time.Second
 	waitSHA, waitRun, waitPR = "", 0, 0
 	waitJSON, waitNDJSON = false, false
 }
