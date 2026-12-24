@@ -34,6 +34,11 @@ jobs:
     with:
       go-version-file: go.mod
 
+  bite-canary:
+    uses: akira-toriyama/.github/.github/workflows/go-bite.yml@e133222342f867f3ce2f3980dfed869ddd419c6e
+    with:
+      go-version-file: go.mod
+
   # The shared core runs only the tests. The smoke runs on every OS, because the
   # released binary is used on macOS too.
   extras:
