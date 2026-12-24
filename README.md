@@ -232,6 +232,28 @@ note: ci: no log excerpts: GitHub no longer has the logs of run 42 (410 Gone)
 
 A bare `cifail` exits `3` for the same run, because the log is all it was asked for.
 
+A red run can be started again between the poll that shows it red and the request
+for its log. `wait` then waits for the new attempt and reports how that one ends,
+as it does for a rerun that the poll itself shows. It reads no job of the attempt
+before the attempt has finished. It waits also when another run of the commit
+stays red, because a verdict reports runs that have finished.
+`TestWaitGoesOnWhenARedRunIsStartedAgain` and
+`TestOneOfTwoRedRunsStartedAgainIsWaitedFor` pin this against a scripted GitHub.
+On 2026-12-24 it was measured on the runs of
+[glyph-livefire#273](https://github.com/akira-toriyama/glyph-livefire/pull/273),
+each started again right before that request:
+
+| Target | The new attempt at that request | `cifail wait` |
+|---|---|---|
+| `--run`, the only run | queued, no job has failed | waits 52 seconds for the attempt, then exit `0` |
+| `--run`, the only run | going, one job has failed | waits 85 seconds for the attempt, then exit `1` with the log of that attempt |
+| `--sha`, one of three red runs | queued, no job has failed | waits 57 seconds for the attempt, then exit `1` for the two other runs |
+
+GitHub answered `status: queued` for the run 0.3 and 0.4 seconds after it accepted
+the rerun, in the first and the third row. In the second row the request came 15
+seconds after the rerun, and the answer was `status: in_progress`. Each time
+`run_started_at` was the start of the new attempt.
+
 `wait` judges a workflow by its newest run on the commit. Of the runs that one
 event started of one workflow, only the one with the highest run id counts. A
 commit keeps every run it ever had: when a label or an edit of the pull request

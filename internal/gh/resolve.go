@@ -70,17 +70,9 @@ func (c *Client) ResolveRedRun(ctx context.Context, t Target) (model.Run, error)
 	return c.resolveRun(ctx, t, "failure", "cancelled", "timed_out", "startup_failure")
 }
 
-// UnfinishedRunError is the soft miss for a run named by RunID that has not finished. It
-// comes next to the run, and it is typed because a job of such a run can have failed
-// already: collect reads the log of that job. Every other caller exits on the wrapped
-// Error.
-type UnfinishedRunError struct{ Err *core.Error }
-
-func (e *UnfinishedRunError) Error() string { return e.Err.Error() }
-func (e *UnfinishedRunError) Unwrap() error { return e.Err }
-
-// resolveRun takes a run named by RunID when it concluded one of accepted. PR and Branch
-// always look for `failure`.
+// resolveRun takes a run named by RunID when it concluded one of accepted. One that has
+// not finished comes next to a core.UnfinishedRunError. PR and Branch always look for
+// `failure`.
 func (c *Client) resolveRun(ctx context.Context, t Target, accepted ...string) (model.Run, error) {
 	switch {
 	case t.RunID != 0:
@@ -89,8 +81,9 @@ func (c *Client) resolveRun(ctx context.Context, t Target, accepted ...string) (
 			return model.Run{}, err
 		}
 		if r.Status != "completed" {
-			return toRun(r), &UnfinishedRunError{core.NoFailuref("run %d has not finished (status=%q): `cifail wait --run %d -R %s/%s` waits for it and prints the verdict",
-				t.RunID, r.Status, t.RunID, c.Owner, c.Repo)}
+			return toRun(r), &core.UnfinishedRunError{Status: r.Status,
+				Err: core.NoFailuref("run %d has not finished (status=%q): `cifail wait --run %d -R %s/%s` waits for it and prints the verdict",
+					t.RunID, r.Status, t.RunID, c.Owner, c.Repo)}
 		}
 		if !slices.Contains(accepted, r.Conclusion) {
 			return toRun(r), core.NoFailuref("run %d did not fail (conclusion=%q)", t.RunID, r.Conclusion)

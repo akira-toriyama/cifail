@@ -62,7 +62,8 @@ type Poller interface {
 	Suites(ctx context.Context) ([]Suite, error)
 	// Excerpts returns the failed jobs of a red run and the budget they used. A
 	// result next to an error lacks only the log lines, and its Note says why: it
-	// still makes a verdict.
+	// still makes a verdict. A *core.UnfinishedRunError says that the run was started
+	// again after Runs returned it as completed.
 	Excerpts(ctx context.Context, runID int64) (*model.Result, error)
 }
 
@@ -207,7 +208,7 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		st.logless = nil // a rerun, or a run that began after the red one
 		return nil, nil
 	}
-	v, err := terminalVerdict(ctx, p, st.sha, runs, replaced, elapsedS(clk, earliestStart(runs)))
+	v, err := st.terminalVerdict(ctx, p, elapsedS(clk, earliestStart(runs)))
 	if err != nil {
 		if v != nil {
 			st.logless = v
@@ -394,15 +395,23 @@ func overallConclusion(runs []RunState) string {
 	}
 }
 
-// terminalVerdict returns a verdict next to a core.TransientError when the log of a
-// red run could not be fetched and may be there at the next poll. A log that is gone
-// for good is no error here: the note of its run says so.
-func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState, replaced, elapsed int) (*model.Verdict, error) {
-	outs := summaries(runs)
+// terminalVerdict is the verdict of st.runs once all of them have completed. It returns
+// the verdict next to a core.TransientError when the log of a red run could not be
+// fetched and may be there at the next poll. A log that is gone for good is no error
+// here: the note of its run says so.
+//
+// It returns no verdict and no error when a red run turns out to have been started
+// again: a poll reads the run list first and the log of each red run after it, and the
+// rerun came between the two. The wait then goes on, as it does when the run list itself
+// shows a rerun. Another run that stays red does not end it, because a verdict reports
+// runs that have finished. The log of that run is asked for again at the poll that ends
+// the wait, since that run can be started again too.
+func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*model.Verdict, error) {
+	outs := summaries(st.runs)
 	var retry error
 	var budget model.Budget
-	notes := listNotes(runs, replaced)
-	for i, r := range runs {
+	notes := listNotes(st.runs, st.replaced)
+	for i, r := range st.runs {
 		// Red with no step logs to download: a conclusion such as
 		// startup_failure, or a run with no id to ask for them.
 		if r.Conclusion != "failure" || r.Unlisted {
@@ -412,6 +421,14 @@ func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState,
 			continue
 		}
 		res, err := p.Excerpts(ctx, r.ID)
+		if again, ok := errors.AsType[*core.UnfinishedRunError](err); ok {
+			// The start of the new attempt comes with the next poll. Until then the run
+			// counts as one that has not started, which the deadline leaves alone: the
+			// start it had belongs to the attempt that failed.
+			st.runs[i].Status, st.runs[i].Conclusion, st.runs[i].StartedAt = again.Status, "", time.Time{}
+			st.logless = nil
+			return nil, nil
+		}
 		if err != nil {
 			if res == nil {
 				return nil, err
@@ -431,7 +448,7 @@ func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState,
 			notes = append(notes, r.Name+": "+res.Note)
 		}
 	}
-	v := model.Verdict{SHA: sha, Status: "completed", Conclusion: overallConclusion(runs),
+	v := model.Verdict{SHA: st.sha, Status: "completed", Conclusion: overallConclusion(st.runs),
 		ElapsedS: elapsed, Runs: outs, Budget: budget}
 	if len(notes) > 0 {
 		v.Note = strings.Join(notes, "; ")

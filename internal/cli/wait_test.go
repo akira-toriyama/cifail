@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -245,6 +246,10 @@ func TestRealClockSleepCancels(t *testing.T) {
 type fakeGitHub struct {
 	answers map[string][]answer
 	calls   map[string]int
+	// with names, for a path, the path whose requests its script goes by: its answer i
+	// is what it holds at request i for that other path. So the jobs of a run change with
+	// the run, however often the command asks for them.
+	with map[string]string
 }
 
 type answer struct {
@@ -259,7 +264,11 @@ func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	w := httptest.NewRecorder()
 	if script := f.answers[path]; len(script) > 0 {
-		a := script[min(f.calls[path], len(script)-1)]
+		n := f.calls[path]
+		if lead, ok := f.with[path]; ok {
+			n = max(f.calls[lead]-1, 0)
+		}
+		a := script[min(n, len(script)-1)]
 		w.WriteHeader(a.status)
 		_, _ = w.WriteString(a.body)
 	} else {
@@ -271,6 +280,7 @@ func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 
 const (
 	runPath  = "/actions/runs/7"
+	jobsPath = "/actions/runs/7/jobs"
 	logsPath = "/actions/runs/7/logs"
 )
 
@@ -348,6 +358,104 @@ func TestWaitReportsARedRunWithoutItsLog(t *testing.T) {
 			}
 			if got := f.calls[logsPath]; got != tc.asked {
 				t.Errorf("asked for the log %d times, want %d", got, tc.asked)
+			}
+		})
+	}
+}
+
+func jobsAre(jobs ...string) answer {
+	return answer{200, fmt.Sprintf(`{"total_count":%d,"jobs":[%s]}`, len(jobs), strings.Join(jobs, ","))}
+}
+
+func logArchiveOf(t *testing.T, files map[string]string) answer {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, log := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(log)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return answer{200, buf.String()}
+}
+
+// A run can be started again between the poll that shows it red and the request for
+// its log. wait answered for the run that was going again as if it were the red one:
+// with no failed job in the new attempt it exited 1 on an error, without a verdict, and
+// with one it printed a failure while the run went on. It did both on real runs too
+// (glyph-livefire#273, 2026-12-24).
+func TestWaitGoesOnWhenARedRunIsStartedAgain(t *testing.T) {
+	// moment is run 7 at one request for it, with the jobs it has then.
+	type moment struct{ run, jobs answer }
+	job := func(id int, name, status, conclusion string) string {
+		return fmt.Sprintf(`{"id":%d,"name":%q,"status":%q,"conclusion":%q}`, id, name, status, conclusion)
+	}
+	red := moment{runIs("completed", "failure"), jobsAre(job(8, "lint", "completed", "failure"))}
+	for _, tc := range []struct {
+		name string
+		// again is the run from the request that finds it started again, the one before
+		// its log. Two polls follow, and for a red run one more request before the log.
+		again     []moment
+		exit      int
+		want      string
+		jobsAsked int
+	}{
+		{"no job of the new attempt has failed yet, and it passes",
+			[]moment{
+				{runIs("queued", ""), jobsAre(job(10, "lint", "queued", ""))},
+				{runIs("in_progress", ""), jobsAre(job(10, "lint", "in_progress", ""))},
+				{runIs("completed", "success"), jobsAre(job(10, "lint", "completed", "success"))},
+			},
+			0,
+			"success · 1 run · 0s · 1c27b08\n" +
+				"success: ci\n",
+			0},
+		{"a job of the new attempt has failed already, and another fails later",
+			[]moment{
+				{runIs("in_progress", ""), jobsAre(job(10, "lint", "completed", "failure"), job(11, "build", "in_progress", ""))},
+				{runIs("in_progress", ""), jobsAre(job(10, "lint", "completed", "failure"), job(11, "build", "in_progress", ""))},
+				{runIs("completed", "failure"), jobsAre(job(10, "lint", "completed", "failure"), job(11, "build", "completed", "failure"))},
+			},
+			1,
+			"failure · 1 run · 0s · 1c27b08\n" +
+				"failure: ci\n" +
+				"  job \"lint\" step 0 \"(job log)\"\n" +
+				"    log line 1 (full):\n" +
+				"      ##[error]lint, attempt 2\n" +
+				"  job \"build\" step 0 \"(job log)\"\n" +
+				"    log line 1 (full):\n" +
+				"      ##[error]build, attempt 2\n",
+			1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitHub{
+				answers: map[string][]answer{
+					// The archive is that of the attempt that has finished. Of one that has
+					// not, GitHub has none and gives the log of a job by the id of the job.
+					logsPath:                {logArchiveOf(t, map[string]string{"0_lint.txt": "##[error]lint, attempt 2", "1_build.txt": "##[error]build, attempt 2"})},
+					"/actions/jobs/10/logs": {{200, "##[error]lint, attempt 2"}},
+				},
+				with: map[string]string{jobsPath: runPath},
+			}
+			// The first request resolves the target, and the second is the poll that ends
+			// the wait.
+			for _, m := range append([]moment{red, red}, tc.again...) {
+				f.answers[runPath] = append(f.answers[runPath], m.run)
+				f.answers[jobsPath] = append(f.answers[jobsPath], m.jobs)
+			}
+			stdout, err := waitOnRun7(t, f)
+			if code := core.ExitCode(err); code != tc.exit || stdout != tc.want {
+				t.Errorf("exit = %d (%v), want %d; stdout:\n%s\nwant:\n%s", code, err, tc.exit, stdout, tc.want)
+			}
+			if got := f.calls[jobsPath]; got != tc.jobsAsked {
+				t.Errorf("asked for the jobs %d times, want %d: an attempt that has not finished has none to report", got, tc.jobsAsked)
 			}
 		})
 	}

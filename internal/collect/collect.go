@@ -54,19 +54,25 @@ func Collect(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config)
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, false)
 }
 
-// CollectPartial is Collect for a caller that has a use for a run without its logs.
-// When only the logs cannot be fetched, it returns a result next to the error: the
-// failed jobs and steps with their annotations, the excerpts of the jobs whose log it
-// has, and a Note with the reason. A rate limit gives no such result, because the
-// annotations would take more requests.
+// CollectPartial is Collect for a caller that answers for a run it has seen finish red,
+// which is `wait`. Such a caller has a use for the run without its logs. When only the
+// logs cannot be fetched, it returns a result next to the error: the failed jobs and
+// steps with their annotations, the excerpts of the jobs whose log it has, and a Note
+// with the reason. A rate limit gives no such result, because the annotations would take
+// more requests.
+//
+// A run that has not finished is no result here, whether or not a job of it has failed:
+// it was started again after the caller saw it. The core.UnfinishedRunError comes back
+// before a job is read.
 func CollectPartial(ctx context.Context, c *gh.Client, t gh.Target, cfg extract.Config) (*model.Result, error) {
 	return collectFrom(ctx, ghAdapter{c}, t, cfg, true)
 }
 
 func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, partial bool) (*model.Result, error) {
 	run, err := c.ResolveRedRun(ctx, t)
-	unfinished, _ := errors.AsType[*gh.UnfinishedRunError](err)
-	if err != nil && unfinished == nil {
+	unfinished, _ := errors.AsType[*core.UnfinishedRunError](err)
+	// CollectPartial takes no run that has not finished.
+	if err != nil && (unfinished == nil || partial) {
 		return nil, err
 	}
 
