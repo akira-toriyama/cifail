@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,11 @@ type fakePoller struct {
 	refused            int
 
 	excerptCalls []int64
+	// rechecks answers the Recheck calls in order, and nil once it has run out.
+	rechecks     []error
+	recheckCalls []int64
+	// asked is every request about one run, in order: "log 1", "recheck 1".
+	asked []string
 }
 
 func (p *fakePoller) Target(context.Context) (string, error) {
@@ -103,8 +109,36 @@ func (p *fakePoller) Excerpts(_ context.Context, id int64) (*model.Result, error
 	if err := p.limited(); err != nil {
 		return nil, err
 	}
+	p.logAsked(id)
+	res := p.excerpts[id]
+	if res != nil {
+		// A result names its run, as a real one does.
+		named := *res
+		named.Run.ID = id
+		res = &named
+	}
+	return res, nil
+}
+
+func (p *fakePoller) logAsked(id int64) {
 	p.excerptCalls = append(p.excerptCalls, id)
-	return p.excerpts[id], nil
+	p.asked = append(p.asked, fmt.Sprintf("log %d", id))
+}
+
+func (p *fakePoller) Recheck(_ context.Context, read model.Run) error {
+	if err := p.limited(); err != nil {
+		return err
+	}
+	p.recheckCalls = append(p.recheckCalls, read.ID)
+	p.asked = append(p.asked, fmt.Sprintf("recheck %d", read.ID))
+	if n := len(p.recheckCalls); n <= len(p.rechecks) {
+		return p.rechecks[n-1]
+	}
+	return nil
+}
+
+func againErr(status, conclusion string) *core.StartedAgainError {
+	return &core.StartedAgainError{Err: core.APIf("the run was started again"), Status: status, Conclusion: conclusion}
 }
 
 func opts() Options {
@@ -963,13 +997,14 @@ func (*loglessOutage) Excerpts(context.Context, int64) (*model.Result, error) {
 	return &model.Result{Note: "no log excerpts"}, errBadGateway
 }
 
-// startedAgain answers the first n requests for the log of run id as GitHub does for a
-// run that is going: someone started it again after the poll listed it as failed. With a
-// negative n it never stops.
+// startedAgain answers the first n requests for the log of run id as the command does
+// for a run that is not the red one any more: someone started it again after the poll
+// listed it as failed. The run is queued then, or as is. With a negative n it never stops.
 type startedAgain struct {
 	*fakePoller
 	id int64
 	n  int
+	is *core.StartedAgainError
 }
 
 func (p *startedAgain) Excerpts(ctx context.Context, id int64) (*model.Result, error) {
@@ -977,8 +1012,11 @@ func (p *startedAgain) Excerpts(ctx context.Context, id int64) (*model.Result, e
 		return p.fakePoller.Excerpts(ctx, id)
 	}
 	p.n--
-	p.excerptCalls = append(p.excerptCalls, id)
-	return nil, &core.UnfinishedRunError{Err: core.NoFailuref("run %d has not finished", id), Status: "queued"}
+	p.logAsked(id)
+	if p.is != nil {
+		return nil, p.is
+	}
+	return nil, againErr("queued", "")
 }
 
 // A rerun between the poll and the request for the log ended the wait with the error of
@@ -1112,5 +1150,178 @@ func (p *againAfterAFailedLog) Excerpts(context.Context, int64) (*model.Result, 
 	if p.asked == 1 {
 		return &model.Result{Note: "no log excerpts"}, errBadGateway
 	}
-	return nil, &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished"), Status: "queued"}
+	return nil, againErr("queued", "")
+}
+
+// A run can also be started again after the request that Excerpts makes for it, while
+// its jobs and its log are read. The result then looked like that of a red run, and the
+// wait ended with exit 1 (found in the review of cifail#100, 2026-12-24).
+func TestARedRunStartedAgainWhileItIsReadIsWaitedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		end        string
+		conclusion string
+		exit       core.Code
+		jobs       int
+		asked      []string
+	}{
+		{"the new attempt passes", "success", "success", core.CodeOK, 0, []string{"log 1", "recheck 1"}},
+		{"the new attempt fails", "failure", "failure", core.Code(1), 1, []string{"log 1", "recheck 1", "log 1", "recheck 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePoller{
+				polls:    [][]RunState{{completed(1, "ci", "failure")}, {running(1, "ci")}, {completed(1, "ci", tc.end)}},
+				excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+				rechecks: []error{againErr("queued", "")},
+			}
+			v, err := Run(context.Background(), p, newClock(), opts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Status != "completed" || v.Conclusion != tc.conclusion || ExitCode(v) != tc.exit || len(v.Runs[0].Jobs) != tc.jobs {
+				t.Errorf("got %+v (exit %d), want %s with %d job(s)", v, ExitCode(v), tc.conclusion, tc.jobs)
+			}
+			if !slices.Equal(p.asked, tc.asked) {
+				t.Errorf("asked %q, want %q", p.asked, tc.asked)
+			}
+		})
+	}
+}
+
+// Run 1 is started again while the log of run 2 is read. Its own log was read before
+// that, so a question right after its own log would have come too early.
+func TestARedRunStartedAgainWhileTheLogOfAnotherIsReadIsWaitedFor(t *testing.T) {
+	two := completed(2, "lint", "failure")
+	p := &fakePoller{
+		polls: [][]RunState{{completed(1, "ci", "failure"), two}, {running(1, "ci"), two}, {completed(1, "ci", "success"), two}},
+		excerpts: map[int64]*model.Result{
+			1: {Jobs: []model.Job{{ID: 8, Name: "build"}}},
+			2: {Jobs: []model.Job{{ID: 9, Name: "vet"}}},
+		},
+		rechecks: []error{againErr("queued", "")},
+	}
+	v, err := Run(context.Background(), p, newClock(), opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "failure" || v.Runs[0].Conclusion != "success" || v.Runs[0].Jobs != nil || len(v.Runs[1].Jobs) != 1 {
+		t.Errorf("got %+v, want the new attempt of run 1 beside the failure of run 2 with its job", v)
+	}
+	if want := []string{"log 1", "log 2", "recheck 1", "log 2", "recheck 2"}; !slices.Equal(p.asked, want) {
+		t.Errorf("asked %q, want %q", p.asked, want)
+	}
+}
+
+// The run list shows the attempt that failed, and the run, asked by its id, has finished
+// in a newer one. The command ended with exit 1 and the error that the run did not fail.
+// That the list falls this far behind is read off the code, and not measured.
+func TestARunThatFinishedAgainIsLeftToTheNextPoll(t *testing.T) {
+	red := []RunState{completed(1, "ci", "failure")}
+	for _, tc := range []struct {
+		name       string
+		polls      [][]RunState
+		conclusion string
+		exit       core.Code
+	}{
+		{"the list catches up", [][]RunState{red, {completed(1, "ci", "success")}}, "success", core.CodeOK},
+		{"the list stays behind until the call's ceiling", [][]RunState{red}, "pending", core.CodeNotConcluded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &startedAgain{id: 1, n: -1, is: againErr("completed", "success"), fakePoller: &fakePoller{polls: tc.polls}}
+			o := opts()
+			o.MaxBlock = 30 * time.Second
+			v, err := Run(context.Background(), p, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != tc.conclusion || ExitCode(v) != tc.exit {
+				t.Errorf("got %+v (exit %d), want %s", v, ExitCode(v), tc.conclusion)
+			}
+			if r := v.Runs[0]; r.Status != "completed" || r.Conclusion != "success" {
+				t.Errorf("run = %+v, want it as GitHub gave it by its id: completed, success", r)
+			}
+		})
+	}
+}
+
+// GitHub does not always answer the request that asks about a run once more. The verdict
+// is in hand by then, with its log, and no failure of that request takes it away.
+func TestARecheckThatFailsLeavesTheVerdict(t *testing.T) {
+	limit := &core.RateLimitError{Err: core.APIf("rate limit"), ResetAt: epoch.Add(time.Hour)}
+	for _, tc := range []struct {
+		name     string
+		rechecks []error
+		maxBlock time.Duration
+		asked    int
+	}{
+		{"a failure that can pass is asked about again", []error{errBadGateway}, time.Hour, 2},
+		{"a failure that stays ends the wait after the limit", errsN(errBadGateway, MaxFailedPolls+2), time.Hour, MaxFailedPolls + 1},
+		{"a rate limit past the call's ceiling", errsN(limit, 3), 15 * time.Second, 2},
+		{"a failure that cannot pass is not asked about again", []error{core.APIf("404")}, time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePoller{
+				polls:    [][]RunState{{completed(1, "ci", "failure")}},
+				excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+				rechecks: tc.rechecks,
+			}
+			o := opts()
+			o.MaxBlock = tc.maxBlock
+			v, err := Run(context.Background(), p, newClock(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != "failure" || ExitCode(v) != core.Code(1) || len(v.Runs[0].Jobs) != 1 || v.Note != "" {
+				t.Errorf("got %+v, want a failure with its job and no note", v)
+			}
+			if len(p.recheckCalls) != tc.asked {
+				t.Errorf("asked about the run %d times, want %d", len(p.recheckCalls), tc.asked)
+			}
+		})
+	}
+}
+
+// The verdict kept after a failed Recheck answers for the attempt that was read. Once the
+// run is found started again, the wait must not fall back on it.
+func TestARunFoundStartedAgainDropsTheVerdictKeptForAFailedRecheck(t *testing.T) {
+	p := &scriptedPoller{
+		fakePoller: &fakePoller{
+			polls:    [][]RunState{{completed(1, "ci", "failure")}},
+			excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+			rechecks: []error{errBadGateway, againErr("queued", "")},
+		},
+		script: []error{nil, nil, errBadGateway},
+	}
+	o := opts()
+	o.MaxBlock = 25 * time.Second
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" || v.Runs[0].Status != "queued" {
+		t.Errorf("got %+v, want pending on the queued run", v)
+	}
+}
+
+type interruptedRecheck struct {
+	*fakePoller
+	cancel context.CancelFunc
+}
+
+func (p *interruptedRecheck) Recheck(context.Context, model.Run) error {
+	p.cancel()
+	return core.APIf("GET the run: context canceled")
+}
+
+// The request that a Ctrl-C ends returns an error that is not transient, like one that
+// cannot pass. Without a look at ctx the command printed the verdict and exited 1.
+func TestCancelledDuringRecheckReturnsCtxErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &interruptedRecheck{cancel: cancel, fakePoller: &fakePoller{
+		polls:    [][]RunState{{completed(1, "ci", "failure")}},
+		excerpts: map[int64]*model.Result{1: {Jobs: []model.Job{{ID: 9, Name: "build"}}}},
+	}}
+	if _, err := Run(ctx, p, newClock(), opts()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
 }

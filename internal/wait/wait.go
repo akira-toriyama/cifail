@@ -62,9 +62,13 @@ type Poller interface {
 	Suites(ctx context.Context) ([]Suite, error)
 	// Excerpts returns the failed jobs of a red run and the budget they used. A
 	// result next to an error lacks only the log lines, and its Note says why: it
-	// still makes a verdict. A *core.UnfinishedRunError says that the run was started
+	// still makes a verdict. A *core.StartedAgainError says that the run was started
 	// again after Runs returned it as completed.
 	Excerpts(ctx context.Context, runID int64) (*model.Result, error)
+	// Recheck asks once more about a run that Excerpts has read, which is the Run of
+	// its result. A *core.StartedAgainError says that the run was started again while
+	// it was read. Any other error means that GitHub did not say.
+	Recheck(ctx context.Context, read model.Run) error
 }
 
 // Clock's Sleep returns the error of ctx when it is cancelled, so a Ctrl-C does not
@@ -156,8 +160,9 @@ type state struct {
 	replaced    int
 	seenRuns    bool
 	failedPolls int // transient failures since the last poll that succeeded
-	// logless is the verdict of a commit that is known to be red and whose log is
-	// still worth asking for. When the polls after it fail too, the wait ends with
+	// logless is the verdict of a commit that is known to be red, kept while a
+	// request is still worth making again: the one for a log, or the one that asks
+	// about a run once more. When the polls after it fail too, the wait ends with
 	// this verdict and not with their error.
 	logless *model.Verdict
 }
@@ -401,16 +406,26 @@ func overallConclusion(runs []RunState) string {
 // here: the note of its run says so.
 //
 // It returns no verdict and no error when a red run turns out to have been started
-// again: a poll reads the run list first and the log of each red run after it, and the
-// rerun came between the two. The wait then goes on, as it does when the run list itself
-// shows a rerun. Another run that stays red does not end it, because a verdict reports
-// runs that have finished. The log of that run is asked for again at the poll that ends
-// the wait, since that run can be started again too.
+// again: a poll reads the run list first and the jobs and the log of each red run after
+// it, and the rerun came after the list. The wait then goes on, as it does when the run
+// list itself shows a rerun. Another run that stays red does not end it, because a
+// verdict reports runs that have finished. The log of that run is asked for again at the
+// poll that ends the wait, since that run can be started again too.
+//
+// Each run is asked about twice. Excerpts asks before it reads the jobs and the log.
+// Recheck asks after the log of the last red run is read, and not after the log of its
+// own run, so that it also finds a run started again while the log of another was read. A
+// rerun after that is not seen: the verdict says how the run had finished by then.
+//
+// A Recheck that GitHub does not answer leaves the verdict standing. When the failure
+// can pass, a rate limit or a core.TransientError, the verdict comes next to the error,
+// to be asked about again at the next poll, like one whose log could not be fetched.
 func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*model.Verdict, error) {
 	outs := summaries(st.runs)
 	var retry error
 	var budget model.Budget
 	notes := listNotes(st.runs, st.replaced)
+	read := map[int]model.Run{} // by the index in st.runs
 	for i, r := range st.runs {
 		// Red with no step logs to download: a conclusion such as
 		// startup_failure, or a run with no id to ask for them.
@@ -421,12 +436,8 @@ func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*m
 			continue
 		}
 		res, err := p.Excerpts(ctx, r.ID)
-		if again, ok := errors.AsType[*core.UnfinishedRunError](err); ok {
-			// The start of the new attempt comes with the next poll. Until then the run
-			// counts as one that has not started, which the deadline leaves alone: the
-			// start it had belongs to the attempt that failed.
-			st.runs[i].Status, st.runs[i].Conclusion, st.runs[i].StartedAt = again.Status, "", time.Time{}
-			st.logless = nil
+		if again, ok := errors.AsType[*core.StartedAgainError](err); ok {
+			st.startedAgain(i, again)
 			return nil, nil
 		}
 		if err != nil {
@@ -440,6 +451,7 @@ func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*m
 		if res == nil {
 			continue
 		}
+		read[i] = res.Run
 		outs[i].Jobs = res.Jobs
 		budget.LimitBytes = res.Budget.LimitBytes
 		budget.UsedBytes += res.Budget.UsedBytes
@@ -453,7 +465,38 @@ func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*m
 	if len(notes) > 0 {
 		v.Note = strings.Join(notes, "; ")
 	}
+	for i := range st.runs {
+		run, ok := read[i]
+		if !ok {
+			continue
+		}
+		err := p.Recheck(ctx, run)
+		if again, ok := errors.AsType[*core.StartedAgainError](err); ok {
+			st.startedAgain(i, again)
+			return nil, nil
+		}
+		// A Ctrl-C ends the request with an error like any other, and a verdict would
+		// hide the Ctrl-C.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, limited := errors.AsType[*core.RateLimitError](err)
+		_, transient := errors.AsType[*core.TransientError](err)
+		if limited || transient {
+			return &v, err
+		}
+	}
 	return &v, retry
+}
+
+// startedAgain records that run i, which the run list gave as finished and red, has been
+// started again since. Until the next poll the run is as GitHub gave it when asked by its
+// id, without a start: the start it had belongs to the attempt that failed, and the
+// deadline leaves a run that has not started alone. A verdict kept for an outage answers
+// for that attempt too.
+func (st *state) startedAgain(i int, again *core.StartedAgainError) {
+	st.runs[i].Status, st.runs[i].Conclusion, st.runs[i].StartedAt = again.Status, again.Conclusion, time.Time{}
+	st.logless = nil
 }
 
 // ExitCode uses 124 for both pending and timed_out. The JSON conclusion tells them

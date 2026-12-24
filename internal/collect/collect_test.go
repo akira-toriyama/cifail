@@ -422,20 +422,82 @@ func TestCollectLeavesAnUnfinishedRunWithoutAFailedJobToItsError(t *testing.T) {
 	}
 }
 
-// wait asks about a run that a poll showed finished. One that has not finished was
-// started again since, and the job that has failed in it is not the answer.
-func TestCollectPartialLeavesAnUnfinishedRunWithAFailedJobToItsError(t *testing.T) {
-	unfinished := &core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished"), Status: "in_progress"}
-	f := fakeGH{
-		run:        model.Run{ID: 1, Status: "in_progress"},
-		resolveErr: unfinished,
-		failedJobs: []gh.FailedJob{{ID: 9, Name: "red", Conclusion: "failure"}},
-		allJobs:    []gh.JobResult{{ID: 8, Name: "build", Status: "in_progress"}, {ID: 9, Name: "red", Status: "completed", Conclusion: "failure"}},
-		logsByID:   map[int64]string{9: "##[error]boom"},
+// wait asks about a run that a poll showed finished and red. One that is not was started
+// again since. The job that has failed in the new attempt is not the answer, and neither
+// is the error of a run that did not fail: wait exited 1 on it, the code of a red CI, for
+// a run that had finished green.
+func TestCollectPartialTakesNoRunThatWasStartedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  model.Run
+		miss error
+	}{
+		{"the new attempt is going, and a job of it has failed", model.Run{ID: 1, Status: "in_progress"},
+			&core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}},
+		{"the new attempt has finished green", model.Run{ID: 1, Status: "completed", Conclusion: "success"},
+			core.NoFailuref("run 1 did not fail")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeGH{
+				run:        tc.run,
+				resolveErr: tc.miss,
+				failedJobs: []gh.FailedJob{{ID: 9, Name: "red", Conclusion: "failure"}},
+				allJobs:    []gh.JobResult{{ID: 8, Name: "build", Status: "in_progress"}, {ID: 9, Name: "red", Status: "completed", Conclusion: "failure"}},
+				logsByID:   map[int64]string{9: "##[error]boom"},
+			}
+			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), true)
+			again, ok := errors.AsType[*core.StartedAgainError](err)
+			if res != nil || !ok || again.Status != tc.run.Status || again.Conclusion != tc.run.Conclusion {
+				t.Fatalf("got (%+v, %v), want only a StartedAgainError with the run as it is now", res, err)
+			}
+			// One that got out of wait must not read as a red CI.
+			if code := core.ExitCode(err); code != int(core.CodeAPI) {
+				t.Errorf("code = %d, want %d", code, core.CodeAPI)
+			}
+			// `cifail --run` has seen no attempt before this one.
+			_, err = collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+			if _, ok := errors.AsType[*core.StartedAgainError](err); ok {
+				t.Errorf("Collect: err = %v, want no StartedAgainError", err)
+			}
+		})
 	}
-	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), true)
-	if res != nil || !errors.Is(err, unfinished) {
-		t.Fatalf("got (%+v, %v), want only the error of the unfinished run", res, err)
+}
+
+// Recheck is the second question about a run, after its jobs and its log are read.
+func TestRecheck(t *testing.T) {
+	read := model.Run{ID: 1, Status: "completed", Conclusion: "failure", Attempt: 2}
+	limit := &core.RateLimitError{Err: core.APIf("rate limit")}
+	for _, tc := range []struct {
+		name  string
+		now   model.Run
+		err   error
+		again bool
+	}{
+		{"the same attempt, finished the same way", read, nil, false},
+		// GitHub gave the number of the attempt before for a run that was queued again
+		// (glyph-livefire#273, 2026-12-24).
+		{"queued again, still with the number of the attempt before", model.Run{ID: 1, Status: "queued", Attempt: 2},
+			&core.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}, true},
+		{"a newer attempt that has failed too", model.Run{ID: 1, Status: "completed", Conclusion: "failure", Attempt: 3}, nil, true},
+		{"a newer attempt that was cancelled", model.Run{ID: 1, Status: "completed", Conclusion: "cancelled", Attempt: 3}, nil, true},
+		{"a newer attempt that has passed", model.Run{ID: 1, Status: "completed", Conclusion: "success", Attempt: 3},
+			core.NoFailuref("run 1 did not fail"), true},
+		{"GitHub does not answer", model.Run{}, core.APIf("502"), false},
+		{"the quota is used up", model.Run{}, limit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := recheck(context.Background(), fakeGH{run: tc.now, resolveErr: tc.err}, read)
+			again, ok := errors.AsType[*core.StartedAgainError](err)
+			if ok != tc.again {
+				t.Fatalf("err = %v, want a StartedAgainError: %v", err, tc.again)
+			}
+			if ok && (again.Status != tc.now.Status || again.Conclusion != tc.now.Conclusion) {
+				t.Errorf("StartedAgainError = %+v, want the run as it is now", again)
+			}
+			if !ok && !errors.Is(err, tc.err) {
+				t.Errorf("err = %v, want %v", err, tc.err)
+			}
+		})
 	}
 }
 

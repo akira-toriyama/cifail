@@ -401,7 +401,8 @@ func TestWaitGoesOnWhenARedRunIsStartedAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// again is the run from the request that finds it started again, the one before
-		// its log. Two polls follow, and for a red run one more request before the log.
+		// its log. Two polls follow, and for a red run one more request before the log
+		// and one after it.
 		again     []moment
 		exit      int
 		want      string
@@ -458,6 +459,178 @@ func TestWaitGoesOnWhenARedRunIsStartedAgain(t *testing.T) {
 				t.Errorf("asked for the jobs %d times, want %d: an attempt that has not finished has none to report", got, tc.jobsAsked)
 			}
 		})
+	}
+}
+
+func run7(attempt int, status, conclusion string) answer {
+	return answer{200, fmt.Sprintf(`{"id":7,"name":"ci","status":%q,"conclusion":%q,"run_attempt":%d,"head_sha":"1c27b08e9d"}`,
+		status, conclusion, attempt)}
+}
+
+func failedJob(id int, name string) string {
+	return fmt.Sprintf(`{"id":%d,"name":%q,"status":"completed","conclusion":"failure"}`, id, name)
+}
+
+// A run can also be started again after the request that shows wait the run by its id,
+// while wait reads the jobs and the log. wait then printed a failure for a run that was
+// going again (found in the review of cifail#100, 2026-12-24). So wait asks about the run
+// once more after the log. The answers here are those GitHub gave within a second of a
+// rerun on glyph-livefire#274 (2026-12-24): no job at all, and the log archive of the
+// attempt before.
+func TestWaitGoesOnWhenARedRunIsStartedAgainWhileItIsRead(t *testing.T) {
+	// request is one request for run 7 by its id, with the jobs the run has then.
+	type request struct{ run, jobs answer }
+	old := jobsAre(failedJob(8, "lint"))
+	red := request{run7(1, "completed", "failure"), old}
+	archive := func(job string, attempt int) answer {
+		return logArchiveOf(t, map[string]string{"0_" + job + ".txt": fmt.Sprintf("##[error]%s, attempt %d", job, attempt)})
+	}
+	for _, tc := range []struct {
+		name string
+		// asked is every request for the run after the two that come first: the one that
+		// resolves the target and the poll that shows the run red.
+		asked []request
+		logs  []answer
+		exit  int
+		want  string
+	}{
+		{"before its jobs are read, and the new attempt passes",
+			[]request{
+				{run7(1, "completed", "failure"), jobsAre()},
+				// Asked once more. GitHub still gives the number of the attempt before.
+				{run7(1, "queued", ""), old},
+				{run7(2, "in_progress", ""), old},
+				{run7(2, "completed", "success"), old},
+			},
+			nil,
+			0,
+			"success · 1 run · 0s · 1c27b08\n" +
+				"success: ci\n"},
+		{"before its log is read, and the new attempt fails",
+			[]request{
+				red,
+				{run7(1, "queued", ""), old},
+				{run7(2, "in_progress", ""), old},
+				{run7(2, "completed", "failure"), old},
+				{run7(2, "completed", "failure"), jobsAre(failedJob(10, "lint"))},
+				{run7(2, "completed", "failure"), old},
+			},
+			[]answer{archive("lint", 1), archive("lint", 2)},
+			1,
+			"failure · 1 run · 0s · 1c27b08\n" +
+				"failure: ci\n" +
+				"  job \"lint\" step 0 \"(job log)\"\n" +
+				"    log line 1 (full):\n" +
+				"      ##[error]lint, attempt 2\n"},
+		// Not measured: no run on GitHub was seen to finish an attempt this fast.
+		{"and has failed again, in another job, by the time wait asks once more",
+			[]request{
+				red,
+				{run7(2, "completed", "failure"), old},
+				{run7(2, "completed", "failure"), old},
+				{run7(2, "completed", "failure"), jobsAre(failedJob(11, "build"))},
+				{run7(2, "completed", "failure"), old},
+			},
+			// The archive is that of the new attempt already, and has no log of lint.
+			[]answer{archive("build", 2)},
+			1,
+			"failure · 1 run · 0s · 1c27b08\n" +
+				"failure: ci\n" +
+				"  job \"build\" step 0 \"(job log)\"\n" +
+				"    log line 1 (full):\n" +
+				"      ##[error]build, attempt 2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitHub{
+				answers: map[string][]answer{logsPath: tc.logs},
+				with:    map[string]string{jobsPath: runPath},
+			}
+			for _, r := range append([]request{red, red}, tc.asked...) {
+				f.answers[runPath] = append(f.answers[runPath], r.run)
+				f.answers[jobsPath] = append(f.answers[jobsPath], r.jobs)
+			}
+			stdout, err := waitOnRun7(t, f)
+			if code := core.ExitCode(err); code != tc.exit || stdout != tc.want {
+				t.Errorf("exit = %d (%v), want %d; stdout:\n%s\nwant:\n%s", code, err, tc.exit, stdout, tc.want)
+			}
+			if got, want := f.calls[runPath], 2+len(tc.asked); got != want {
+				t.Errorf("asked for the run %d times, want %d", got, want)
+			}
+		})
+	}
+}
+
+// A commit with two red runs. wait reads the log of one after the log of the other, so a
+// run can be started again when its own log is read already. wait asks about each run
+// once more only after the last log.
+func TestWaitGoesOnWhenARedRunIsStartedAgainWhileAnotherIsRead(t *testing.T) {
+	const sha = "1c27b08e9d3a4f5061728394a5b6c7d8e9f00112"
+	// The list has the newer run first, as GitHub's has.
+	list := func(lint string) answer {
+		return answer{200, fmt.Sprintf(`{"total_count":2,"workflow_runs":[
+			{"id":8,"workflow_id":6,"name":"lint",%s},
+			{"id":7,"workflow_id":5,"name":"ci","status":"completed","conclusion":"failure"}]}`, lint)}
+	}
+	const lintPath = "/actions/runs/8"
+	f := &fakeGitHub{answers: map[string][]answer{
+		"/actions/runs?head_sha=" + sha: {
+			list(`"status":"completed","conclusion":"failure"`),
+			list(`"status":"in_progress","conclusion":""`),
+			list(`"status":"completed","conclusion":"success"`),
+		},
+		"/commits/" + sha + "/check-suites": {{200, `{"total_count":0,"check_suites":[]}`}},
+		// Run 8 is read first. It is still red before its jobs are read, and queued when
+		// wait asks once more, after the log of run 7.
+		lintPath: {
+			{200, `{"id":8,"name":"lint","status":"completed","conclusion":"failure","run_attempt":1}`},
+			{200, `{"id":8,"name":"lint","status":"queued","conclusion":"","run_attempt":1}`},
+		},
+		lintPath + "/jobs": {jobsAre(failedJob(80, "vet"))},
+		lintPath + "/logs": {logArchiveOf(t, map[string]string{"0_vet.txt": "##[error]vet"})},
+		runPath:            {run7(1, "completed", "failure")},
+		jobsPath:           {jobsAre(failedJob(70, "build"))},
+		logsPath:           {logArchiveOf(t, map[string]string{"0_build.txt": "##[error]build"})},
+	}}
+	stdout, err := runCifail(t, f, "wait", "-R", "o/r", "--sha", sha, "--interval", "1ms")
+	want := "failure · 2 runs · 0s · 1c27b08\n" +
+		"failure: ci\n" +
+		"  job \"build\" step 0 \"(job log)\"\n" +
+		"    log line 1 (full):\n" +
+		"      ##[error]build\n" +
+		"success: lint\n"
+	if code := core.ExitCode(err); code != 1 || stdout != want {
+		t.Errorf("exit = %d (%v), want 1; stdout:\n%s\nwant:\n%s", code, err, stdout, want)
+	}
+	if got := f.calls[lintPath]; got != 2 {
+		t.Errorf("asked for run 8 by its id %d times, want 2: before its jobs, and after the log of run 7", got)
+	}
+	// The log of run 7 is read again at the poll that ends the wait: run 7 can be
+	// started again too.
+	if got := f.calls[logsPath]; got != 2 {
+		t.Errorf("asked for the log of run 7 %d times, want 2", got)
+	}
+}
+
+// The run list of a commit can show the attempt that failed when the run, asked by its
+// id, has finished green in a newer one. wait exited 1 on the error that the run did not
+// fail, with no verdict. It now leaves the run to the next poll. That the list falls this
+// far behind is read off the code, and not measured on GitHub.
+func TestWaitLeavesARunThatFinishedAgainToTheNextPoll(t *testing.T) {
+	const sha = "1c27b08e9d3a4f5061728394a5b6c7d8e9f00112"
+	list := func(conclusion string) answer {
+		return answer{200, fmt.Sprintf(`{"total_count":1,"workflow_runs":[
+			{"id":7,"workflow_id":5,"name":"ci","status":"completed","conclusion":%q}]}`, conclusion)}
+	}
+	f := &fakeGitHub{answers: map[string][]answer{
+		"/actions/runs?head_sha=" + sha:     {list("failure"), list("success")},
+		"/commits/" + sha + "/check-suites": {{200, `{"total_count":0,"check_suites":[]}`}},
+		runPath:                             {run7(2, "completed", "success")},
+	}}
+	stdout, err := runCifail(t, f, "wait", "-R", "o/r", "--sha", sha, "--interval", "1ms")
+	want := "success · 1 run · 0s · 1c27b08\n" +
+		"success: ci\n"
+	if err != nil || stdout != want {
+		t.Errorf("err = %v; stdout:\n%s\nwant:\n%s", err, stdout, want)
 	}
 }
 
