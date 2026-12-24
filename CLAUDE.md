@@ -78,6 +78,12 @@ exit `0` で返さない。GitHub に log が無い job（archive に無く、id
 いない run か失敗した run として扱う（`RunState.Unlisted`）。数えるのは `github-actions` app の suite だけである。
 ほかの app の suite は、いつまでも queued のままのことがある。
 
+`wait` は、1 つの commit の run のうち、workflow の id と event が同じ run を、id の最も大きい 1 つだけで判定する
+（`wait.current`）。label や title の編集は、同じ commit で workflow をもう一度走らせ、GitHub は古い run も持ち
+続ける。GitHub の merge の判定と prq（`internal/synth` の `current`）は、新しい run だけを見る。どの run を同じものと
+見るかは prq と同じにしてあり、変えるときは prq と一緒に変える。外した run の check suite は「一覧に run の無い
+suite」ではないので、`withUnlisted` には外す前の一覧を渡す。
+
 `wait` は、既定の出力が JSON ではなくテキストである唯一のコマンドである。呼び出し側は verdict を読んで行動するが、
 JSON の形は、読む前に整形し直さなければならない。`--json` / `--ndjson` は、`model.Verdict` をそのまま出力する。
 このテキストは interface である。`internal/cli/waittext_test.go` が 1 行ずつ固定しているので、2 つは一緒に変える。

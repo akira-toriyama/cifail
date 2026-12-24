@@ -419,6 +419,46 @@ func TestPRFollowsAPushTheAPIHasNotSeen(t *testing.T) {
 	}
 }
 
+// The whole command, on a commit with two runs of one workflow that one event
+// started. The run list's workflow_id and event have to reach wait, or no run
+// replaces another. The suite of the older run is there too, as on GitHub.
+func TestWaitJudgesAWorkflowByItsNewestRun(t *testing.T) {
+	const sha = "1c27b08e9d3a4f5061728394a5b6c7d8e9f00112"
+	for _, tc := range []struct {
+		name         string
+		older, newer string
+		exit         int
+		want         string
+	}{
+		{"the older run is red and the newer one green", "failure", "success", 0,
+			"success · 1 run · 0s · 1c27b08\n" +
+				"success: ci\n" +
+				"note: 1 older run(s) of this commit are left out: a newer run of the same workflow and event replaced each\n"},
+		{"the newer run is red", "success", "failure", 1,
+			"failure · 1 run · 0s · 1c27b08\n" +
+				"failure: ci (pull_request)\n" +
+				"  job \"build\" step 5 \"go test\"\n" +
+				"    failure: exit code 1\n" +
+				"note: 1 older run(s) of this commit are left out: a newer run of the same workflow and event replaced each; " +
+				"ci: no log excerpts: GitHub no longer has the logs of run 7 (410 Gone)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := redRun7(answer{410, "{}"})
+			f.answers["/actions/runs?head_sha="+sha] = []answer{{200, fmt.Sprintf(`{"total_count":2,"workflow_runs":[
+				{"id":7,"workflow_id":5,"check_suite_id":70,"name":"ci","event":"pull_request","status":"completed","conclusion":%q},
+				{"id":6,"workflow_id":5,"check_suite_id":60,"name":"ci","event":"pull_request","status":"completed","conclusion":%q}]}`,
+				tc.newer, tc.older)}}
+			f.answers["/commits/"+sha+"/check-suites"] = []answer{{200, fmt.Sprintf(`{"total_count":2,"check_suites":[
+				{"id":70,"status":"completed","conclusion":%q,"app":{"slug":"github-actions"}},
+				{"id":60,"status":"completed","conclusion":%q,"app":{"slug":"github-actions"}}]}`, tc.newer, tc.older)}}
+			stdout, err := runCifail(t, f, "wait", "-R", "o/r", "--sha", sha, "--interval", "1ms")
+			if code := core.ExitCode(err); code != tc.exit || stdout != tc.want {
+				t.Errorf("exit = %d (%v), want %d; stdout:\n%s\nwant:\n%s", code, err, tc.exit, stdout, tc.want)
+			}
+		})
+	}
+}
+
 func withWaitFlags(t *testing.T) {
 	t.Helper()
 	resetWaitFlags()

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ const (
 // RunState is wait's own type, so that wait does not import gh.
 type RunState struct {
 	ID           int64
+	WorkflowID   int64 // with Event, what started the run: see current
 	CheckSuiteID int64 // the check suite the run reports into
 	Name         string
 	Status       string // queued | in_progress | completed
@@ -147,8 +149,10 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 // state is what a wait has learned so far. It outlives a poll that a rate limit or a
 // transient failure cut short, so the verdict can still report the last runs seen.
 type state struct {
-	sha         string
-	runs        []RunState
+	sha  string
+	runs []RunState
+	// replaced is how many listed runs current left out of runs.
+	replaced    int
 	seenRuns    bool
 	failedPolls int // transient failures since the last poll that succeeded
 	// logless is the verdict of a commit that is known to be red and whose log is
@@ -167,10 +171,11 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		}
 		st.sha = sha
 	}
-	runs, err := p.Runs(ctx)
+	listed, err := p.Runs(ctx)
 	if err != nil {
 		return nil, err
 	}
+	runs, replaced := current(listed)
 	// The run list is a search and can lag: a queued run was missing from it
 	// for minutes while every listed run was green (chord pull request 245,
 	// 2026-12-07), and wait reported success. So before a list with nothing
@@ -181,9 +186,9 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		if err != nil {
 			return nil, err
 		}
-		runs = withUnlisted(runs, suites)
+		runs = withUnlisted(runs, listed, suites)
 	}
-	st.runs = runs
+	st.runs, st.replaced = runs, replaced
 	if len(runs) == 0 {
 		// Only conclude no_runs before we have ever seen a run for this sha; a
 		// transient empty list after runs appeared must not read as green.
@@ -199,7 +204,7 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		st.logless = nil // a rerun, or a run that began after the red one
 		return nil, nil
 	}
-	v, err := terminalVerdict(ctx, p, st.sha, runs, elapsedS(clk, earliestStart(runs)))
+	v, err := terminalVerdict(ctx, p, st.sha, runs, replaced, elapsedS(clk, earliestStart(runs)))
 	if err != nil {
 		if v != nil {
 			st.logless = v
@@ -213,7 +218,7 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 // finished. When the last poll failed, with pollErr, the runs are as old as the last
 // poll GitHub answered.
 func (st *state) pending(conclusion string, clk Clock, pollErr error) model.Verdict {
-	v := pendingVerdict(st.sha, conclusion, st.runs, elapsedS(clk, earliestStart(st.runs)))
+	v := pendingVerdict(st.sha, conclusion, st.runs, st.replaced, elapsedS(clk, earliestStart(st.runs)))
 	if pollErr == nil {
 		return v
 	}
@@ -302,17 +307,43 @@ func allCompleted(runs []RunState) bool {
 	return true
 }
 
-// withUnlisted appends one Unlisted RunState per suite that no run in runs
-// reports into: a run the commit has and the run list does not show. Its state
-// is the suite's, and its start is the suite's creation, so the deadline counts
-// it like any other unfinished run.
-func withUnlisted(runs []RunState, suites []Suite) []RunState {
-	listed := make(map[int64]bool, len(runs))
+// current leaves out the runs that a newer run has replaced, and counts them. A
+// commit keeps every run it ever had: a label or an edited title starts a second
+// run of a workflow on the same commit. Of the runs that one event started of one
+// workflow, GitHub decides a merge by the newest alone, and so does prq, which
+// measured it (docs/design.md §2.2 of prq). wait groups the runs the same way, so
+// that the two do not disagree about one commit. Newest is by run id: a re-run
+// keeps its id, so re-running an older run does not make it count again. A run
+// with no workflow id is an unlisted one, which replaces nothing and is never
+// replaced.
+func current(runs []RunState) (cur []RunState, replaced int) {
+	type source struct {
+		workflow int64
+		event    string
+	}
+	newest := map[source]int64{}
 	for _, r := range runs {
-		listed[r.CheckSuiteID] = true
+		src := source{r.WorkflowID, r.Event}
+		newest[src] = max(newest[src], r.ID)
+	}
+	cur = slices.DeleteFunc(slices.Clone(runs), func(r RunState) bool {
+		return r.WorkflowID != 0 && r.ID < newest[source{r.WorkflowID, r.Event}]
+	})
+	return cur, len(runs) - len(cur)
+}
+
+// withUnlisted appends to runs one Unlisted RunState per suite that no run in
+// listed reports into: a run the commit has and the run list does not show. Its
+// state is the suite's, and its start is the suite's creation, so the deadline
+// counts it like any other unfinished run. listed is every run the list returned,
+// because a run that current left out still has its suite.
+func withUnlisted(runs, listed []RunState, suites []Suite) []RunState {
+	known := make(map[int64]bool, len(listed))
+	for _, r := range listed {
+		known[r.CheckSuiteID] = true
 	}
 	for _, s := range suites {
-		if listed[s.ID] {
+		if known[s.ID] {
 			continue
 		}
 		runs = append(runs, RunState{
@@ -324,18 +355,23 @@ func withUnlisted(runs []RunState, suites []Suite) []RunState {
 	return runs
 }
 
-// unlistedNote says, once per verdict, why some runs carry no id or name.
-func unlistedNote(runs []RunState) string {
-	n := 0
+// listNotes says, once per verdict, what a reader of the commit's run list would
+// not expect: runs that are left out, and runs that carry no id or name.
+func listNotes(runs []RunState, replaced int) []string {
+	var notes []string
+	if replaced > 0 {
+		notes = append(notes, fmt.Sprintf("%d older run(s) of this commit are left out: a newer run of the same workflow and event replaced each", replaced))
+	}
+	unlisted := 0
 	for _, r := range runs {
 		if r.Unlisted {
-			n++
+			unlisted++
 		}
 	}
-	if n == 0 {
-		return ""
+	if unlisted > 0 {
+		notes = append(notes, fmt.Sprintf("the run list did not return %d run(s) of this commit; each is reported from its check suite, without logs", unlisted))
 	}
-	return fmt.Sprintf("the run list did not return %d run(s) of this commit; each is reported from its check suite, without logs", n)
+	return notes
 }
 
 func summaries(runs []RunState) []model.RunOutcome {
@@ -347,9 +383,9 @@ func summaries(runs []RunState) []model.RunOutcome {
 	return outs
 }
 
-func pendingVerdict(sha, conclusion string, runs []RunState, elapsed int) model.Verdict {
+func pendingVerdict(sha, conclusion string, runs []RunState, replaced, elapsed int) model.Verdict {
 	return model.Verdict{SHA: sha, Status: "in_progress", Conclusion: conclusion,
-		ElapsedS: elapsed, Runs: summaries(runs), Note: unlistedNote(runs)}
+		ElapsedS: elapsed, Runs: summaries(runs), Note: strings.Join(listNotes(runs, replaced), "; ")}
 }
 
 func runFailed(conclusion string) bool {
@@ -383,14 +419,11 @@ func overallConclusion(runs []RunState) string {
 // terminalVerdict returns a verdict next to a core.TransientError when the log of a
 // red run could not be fetched and may be there at the next poll. A log that is gone
 // for good is no error here: the note of its run says so.
-func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState, elapsed int) (*model.Verdict, error) {
+func terminalVerdict(ctx context.Context, p Poller, sha string, runs []RunState, replaced, elapsed int) (*model.Verdict, error) {
 	outs := summaries(runs)
 	var retry error
 	var budget model.Budget
-	var notes []string
-	if n := unlistedNote(runs); n != "" {
-		notes = append(notes, n)
-	}
+	notes := listNotes(runs, replaced)
 	for i, r := range runs {
 		// Red with no step logs to download: a conclusion such as
 		// startup_failure, or a run with no id to ask for them.

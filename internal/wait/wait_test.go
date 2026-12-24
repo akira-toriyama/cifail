@@ -486,6 +486,138 @@ func TestSuiteErrorPropagates(t *testing.T) {
 	}
 }
 
+// from says what started a run: see current.
+func from(r RunState, workflow int64, event string) RunState {
+	r.WorkflowID, r.Event = workflow, event
+	return r
+}
+
+// A label or an edited title starts a second run of a workflow on the same commit,
+// and GitHub keeps both. wait exited 1 on the older red run after the newer one had
+// passed, while GitHub let the pull request merge (glyph-livefire pull request 230,
+// 2026-12-20).
+func TestNewestRunOfAWorkflowAndEventDecides(t *testing.T) {
+	const gate, ci = 100, 200
+	for _, tc := range []struct {
+		name       string
+		runs       []RunState
+		conclusion string
+		counted    []int64 // the ids of the runs in the verdict
+		note       string
+	}{
+		{"an older red run does not count once a newer run passed",
+			[]RunState{from(completed(2, "gate", "success"), gate, "pull_request"), from(completed(1, "gate", "failure"), gate, "pull_request")},
+			"success", []int64{2}, "1 older run(s)"},
+		{"a newer red run decides over an older green one",
+			[]RunState{from(completed(1, "gate", "success"), gate, "pull_request"), from(completed(2, "gate", "failure"), gate, "pull_request")},
+			"failure", []int64{2}, "1 older run(s)"},
+		{"only the newest of three counts",
+			[]RunState{from(completed(3, "gate", "success"), gate, "pull_request"), from(completed(2, "gate", "failure"), gate, "pull_request"),
+				from(completed(1, "gate", "cancelled"), gate, "pull_request")},
+			"success", []int64{3}, "2 older run(s)"},
+		{"an older run that was re-run is not waited for",
+			[]RunState{from(completed(2, "gate", "success"), gate, "pull_request"), from(running(1, "gate"), gate, "pull_request")},
+			"success", []int64{2}, "1 older run(s)"},
+		{"a run that another event started counts beside it",
+			[]RunState{from(completed(2, "gate", "success"), gate, "pull_request"), from(completed(1, "gate", "failure"), gate, "push")},
+			"failure", []int64{2, 1}, ""},
+		{"a run of another workflow counts beside it",
+			[]RunState{from(completed(2, "gate", "success"), gate, "pull_request"), from(completed(1, "gate", "failure"), ci, "pull_request")},
+			"failure", []int64{2, 1}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePoller{polls: [][]RunState{tc.runs}, excerpts: map[int64]*model.Result{1: {}, 2: {}}}
+			v, err := Run(context.Background(), p, newClock(), opts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var counted []int64
+			for _, r := range v.Runs {
+				counted = append(counted, r.ID)
+			}
+			if v.Conclusion != tc.conclusion || !slices.Equal(counted, tc.counted) {
+				t.Errorf("got %s over the runs %v, want %s over %v", v.Conclusion, counted, tc.conclusion, tc.counted)
+			}
+			if tc.note == "" && v.Note != "" || !strings.Contains(v.Note, tc.note) {
+				t.Errorf("note = %q, want %q in it", v.Note, tc.note)
+			}
+			for _, id := range p.excerptCalls {
+				if !slices.Contains(tc.counted, id) {
+					t.Errorf("asked for the log of run %d, which does not count", id)
+				}
+			}
+		})
+	}
+}
+
+// The newer run is what the wait is for: the older red run must not end it early.
+func TestAReplacedRedRunDoesNotEndTheWait(t *testing.T) {
+	old := from(completed(1, "gate", "failure"), 100, "pull_request")
+	o := opts()
+	o.MaxBlock = 30 * time.Second
+	p := &fakePoller{polls: [][]RunState{{from(running(2, "gate"), 100, "pull_request"), old}}}
+	v, err := Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "pending" || len(v.Runs) != 1 || v.Runs[0].ID != 2 || !strings.Contains(v.Note, "1 older run(s)") {
+		t.Errorf("got %+v, want pending on run 2 alone, with the note", v)
+	}
+	if len(p.excerptCalls) != 0 {
+		t.Errorf("asked for the log of %v before the newer run finished", p.excerptCalls)
+	}
+}
+
+// A replaced run is in the run list, so its check suite is not a run the list
+// failed to return: it must not come back as an unlisted run, red or unfinished.
+func TestTheSuiteOfAReplacedRunIsNotUnlisted(t *testing.T) {
+	newer := inSuite(from(completed(2, "gate", "success"), 100, "pull_request"), 20)
+	for _, tc := range []struct {
+		name  string
+		older RunState
+		suite Suite
+	}{
+		{"a red one", inSuite(from(completed(1, "gate", "failure"), 100, "pull_request"), 10), suite(10, "completed", "failure")},
+		{"one that was re-run", inSuite(from(running(1, "gate"), 100, "pull_request"), 10), suite(10, "in_progress", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePoller{
+				polls:  [][]RunState{{newer, tc.older}},
+				suites: [][]Suite{{suite(20, "completed", "success"), tc.suite}},
+			}
+			v, err := Run(context.Background(), p, newClock(), opts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Conclusion != "success" || len(v.Runs) != 1 || v.Runs[0].ID != 2 || v.Runs[0].Unlisted {
+				t.Fatalf("got %+v, want success over run 2 alone", v)
+			}
+			if p.suiteCalls != 1 || strings.Contains(v.Note, "run list did not return") {
+				t.Errorf("suite calls = %d, note = %q: want the suites read once and no unlisted run", p.suiteCalls, v.Note)
+			}
+		})
+	}
+}
+
+// A suite that no listed run reports into still counts beside the newest runs.
+func TestAnUnlistedSuiteCountsBesideAReplacedRun(t *testing.T) {
+	p := &fakePoller{
+		polls: [][]RunState{{inSuite(from(completed(2, "gate", "success"), 100, "pull_request"), 20),
+			inSuite(from(completed(1, "gate", "failure"), 100, "pull_request"), 10)}},
+		suites: [][]Suite{{suite(10, "completed", "failure"), suite(20, "completed", "success"), suite(30, "completed", "failure")}},
+	}
+	v, err := Run(context.Background(), p, newClock(), opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "failure" || len(v.Runs) != 2 || !v.Runs[1].Unlisted || !strings.Contains(v.Runs[1].Name, "check suite 30") {
+		t.Fatalf("got %+v, want a failure from the unlisted suite 30", v)
+	}
+	if !strings.Contains(v.Note, "1 older run(s)") || !strings.Contains(v.Note, "run list did not return 1 run") {
+		t.Errorf("note = %q, want both the replaced run and the unlisted one", v.Note)
+	}
+}
+
 func TestPollIntervalWidensWithTheWait(t *testing.T) {
 	cases := []struct {
 		waited time.Duration
