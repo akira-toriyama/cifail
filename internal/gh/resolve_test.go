@@ -218,7 +218,7 @@ func TestPullHeadSHA(t *testing.T) {
 func TestPullHeadSHAReadsTheBranch(t *testing.T) {
 	const (
 		open   = `{"state":"open","head":{"sha":"before","ref":"wo/a b","repo":{"full_name":"o/r"}}}`
-		fork   = `{"state":"open","head":{"sha":"before","ref":"wo/a b","repo":{"full_name":"f/r2"}}}`
+		fork   = `{"state":"open","head":{"sha":"before","ref":"wo/a#b","repo":{"full_name":"f/r2"}}}`
 		closed = `{"state":"closed","head":{"sha":"before","ref":"wo/a b","repo":{"full_name":"o/r"}}}`
 		gone   = `{"state":"open","head":{"sha":"before","ref":"wo/a b","repo":null}}`
 		pushed = `{"object":{"sha":"pushed"}}`
@@ -232,7 +232,7 @@ func TestPullHeadSHAReadsTheBranch(t *testing.T) {
 		wantAsked  string // "" = the branch is not asked for
 	}{
 		{"open", open, 200, pushed, "pushed", own},
-		{"open, from a fork", fork, 200, pushed, "pushed", "/repos/f/r2/git/ref/heads/wo/a%20b"},
+		{"open, from a fork", fork, 200, pushed, "pushed", "/repos/f/r2/git/ref/heads/wo/a%23b"},
 		{"closed", closed, 200, pushed, "before", ""},
 		{"the fork is gone", gone, 200, pushed, "before", ""},
 		{"the branch is gone", open, 404, `{"message":"Not Found"}`, "before", own},
