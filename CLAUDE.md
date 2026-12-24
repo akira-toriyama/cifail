@@ -41,18 +41,31 @@ internal/version      → build version/commit/date (ldflags-injected)
 
 ## exit code の契約（安定。script と agent がこれで分岐する）
 
-基本の code（`0` 取り出した · `1` 赤い run が無いか、まだ終わっていない · `2` 使い方 · `3` API/IO · `130` 中断）と stderr の error
-object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`delta` は、それぞれの `--help` で自分の code を
-述べる。定義は `internal/core/errors.go` にある。code を変えるときは、それを述べる help の文も一緒に変える。下の
-段落は、各コマンドが結果をその code に対応させる理由を持つ。
+基本の code（`0` 取り出した · `1` 赤い run が無いか、終わっておらず落ちた job も無い · `2` 使い方 · `3` API/IO ·
+`130` 中断）と stderr の error object は、`cifail --help` がユーザーに述べる。`wait`、`flake`、`delta` は、それぞれの
+`--help` で自分の code を述べる。定義は `internal/core/errors.go` にある。code を変えるときは、それを述べる help の
+文も一緒に変える。下の段落は、各コマンドが結果をその code に対応させる理由を持つ。
 
 素の `cifail --run` は、conclusion が `failure`・`cancelled`・`timed_out`・`startup_failure` の run に `0` を返す
 （`gh.ResolveRedRun`）。prq は、この 4 つの check に `cifail --run <id>` を示す。落ちた job が無い run では、`note` に
 書く理由が、呼び出し側の求めた答えである。`cancelled` の run では、落ちた job があっても、止められた job の理由を
 `note` に書く。ほかの job が止められると落ちる gate の job（dotfiles の `ci-gate`、glyph の `mutations`）の log には、
 その理由が無い。`flake` と `delta` は、落ちた job を比べるので、`failure` の run だけを受ける
-（`gh.ResolveRun`）。まだ終わっていない run は `1` で、message が `cifail wait --run <id>` を示す。`124` は返さない。
-それは `wait` だけの code である。
+（`gh.ResolveRun`）。この 2 つは、まだ終わっていない run に `1` を返し、message が `cifail wait --run <id>` を示す。
+`124` は返さない。それは `wait` だけの code である。
+
+素の `cifail --run` は、まだ終わっていない run でも、落ちた job があれば `0` を返し、その job だけを出す。prq は、
+run が終わる前でも、落ちた check に `cifail --run <id>` を示す。落ちた job がまだ無ければ、`flake` や `delta` と同じ
+message で `1` を返す。`gh` は、終わっていない run を `gh.UnfinishedRunError` で返し、`collect` だけがそれを受けて
+job を見る。終わっていない run の log の archive は 404 なので、落ちた job の log は job の id で取る。`note` の
+終わっていない job の数は、GitHub が一覧に出している job を数えたものである。`needs` でほかの job を待つ job は、
+その job が終わるまで一覧に出ない（どちらも 2026-12-24 に glyph-livefire の run 51541689350 と 51541689490 で
+測定）。
+
+終わっていない run を読むのは `--run` だけである。`--pr` がそれを選ぶには、終わっていない run ごとに job を聞く
+ことになり、落ちた check の run の id は prq がすでに示している。`--branch` は、server が `status=failure` で絞った
+一覧から選ぶので、終わっていない run はそこに無い。`wait` は、job が落ちた時点では返らない。`wait` の `1` は、run が
+赤で終わったことを意味する。
 
 `--pr` と `--branch` は、どのコマンドでも `failure` の run だけを探す。`--pr` は、head commit の run のうち `wait` が
 数えるもの（`internal/current`）から選ぶ。同じ pull request について `wait` や prq と食い違わないためである。

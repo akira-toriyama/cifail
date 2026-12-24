@@ -19,6 +19,7 @@ type apiStep struct {
 type apiJob struct {
 	ID         int64     `json:"id"`
 	Name       string    `json:"name"`
+	Status     string    `json:"status"`
 	Conclusion string    `json:"conclusion"`
 	HTMLURL    string    `json:"html_url"`
 	Steps      []apiStep `json:"steps"`
@@ -53,8 +54,10 @@ type FailedStep struct {
 // JobResult, unlike FailedJob, exists for passing jobs too. A job of the same name that
 // passed on the same sha is what `flake` looks for.
 type JobResult struct {
-	ID         int64
-	Name       string
+	ID   int64
+	Name string
+	// Status is completed for a job that has a Conclusion.
+	Status     string
 	Conclusion string
 	HTMLURL    string
 }
@@ -99,7 +102,7 @@ func (c *Client) listJobs(ctx context.Context, endpoint string) ([]JobResult, er
 	}
 	out := make([]JobResult, 0, len(jobs))
 	for _, j := range jobs {
-		out = append(out, JobResult{ID: j.ID, Name: j.Name, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL})
+		out = append(out, JobResult{ID: j.ID, Name: j.Name, Status: j.Status, Conclusion: j.Conclusion, HTMLURL: j.HTMLURL})
 	}
 	return out, nil
 }

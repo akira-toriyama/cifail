@@ -44,6 +44,25 @@ func TestAllJobsKeepsPassingJobs(t *testing.T) {
 	}
 }
 
+// The statuses are those of glyph-livefire run 51541689350 (2026-12-24), which had a
+// failed job while another waited for a runner.
+func TestAllJobsKeepsTheStatusOfAJobThatHasNotFinished(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"total_count":2,"jobs":[
+			{"id":1,"name":"queued","status":"queued","conclusion":null},
+			{"id":2,"name":"red","status":"completed","conclusion":"failure"}]}`)
+	}))
+	defer srv.Close()
+
+	jobs, err := testClient(srv).AllJobs(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("AllJobs: %v", err)
+	}
+	if len(jobs) != 2 || jobs[0].Status != "queued" || jobs[0].Conclusion != "" || jobs[1].Status != "completed" {
+		t.Errorf("jobs = %+v, want a queued job without a conclusion and a completed one", jobs)
+	}
+}
+
 func TestAttemptJobs(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.Path, "/attempts/2/jobs") {

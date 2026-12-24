@@ -19,8 +19,8 @@ type Run struct {
 	// the id cannot.
 	WorkflowID int64  `json:"workflow_id,omitempty"`
 	Name       string `json:"name,omitempty"`
-	Status     string `json:"status"`     // e.g. completed
-	Conclusion string `json:"conclusion"` // e.g. failure
+	Status     string `json:"status"`     // completed, or e.g. queued for a run that has not finished
+	Conclusion string `json:"conclusion"` // e.g. failure, and empty for a run that has not finished
 	Event      string `json:"event,omitempty"`
 	HeadBranch string `json:"head_branch,omitempty"`
 	HeadSHA    string `json:"head_sha"`

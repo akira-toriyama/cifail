@@ -204,6 +204,10 @@ func TestResolveRunByIDConclusions(t *testing.T) {
 			if ce := core.AsError(err); ce == nil || ce.Code != core.CodeNoFailure || ce.Msg != tc.message {
 				t.Errorf("%s of a %q run: err = %v, want code 1 with %q", r.name, tc.conclusion, err, tc.message)
 			}
+			// collect tells by the type that the jobs of the run are worth a look.
+			if _, typed := errors.AsType[*UnfinishedRunError](err); typed != (tc.status != "completed") {
+				t.Errorf("%s of a %s run: UnfinishedRunError = %v", r.name, tc.status, typed)
+			}
 		}
 		srv.Close()
 	}

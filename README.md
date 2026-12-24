@@ -120,7 +120,11 @@ How cifail gets there:
      and the message names the newest failed run that was replaced.
    - `--branch` picks the newest run whose conclusion is `failure` in the history
      of the branch, also when a newer run passed.
-   - `--run` also takes a run that was cancelled, timed out or could not start.
+   - `--run` also takes a run that was cancelled, timed out or could not start,
+     and a run that has not finished once a job of it has failed. The log of
+     that job is complete while another job still waits for a runner, and
+     [prq](https://github.com/akira-toriyama/prq) names `cifail --run` for a
+     failed check of such a run.
 
    When no job of the run failed, `jobs` is empty and `note` gives the cause. The
    `note` of a cancelled run names its cancelled jobs with GitHub's reason, also
@@ -141,6 +145,15 @@ How cifail gets there:
    `panic:`, `✘`, `error:`, …) finds the error lines; each is kept with context,
    the head and tail are anchored, and the budget is spent error-first and
    biased toward the end of the log — where the failure usually surfaces.
+
+For a run that has not finished, GitHub answers 404 for the log archive, so
+cifail downloads the log of each failed job by job id. The `note` of such a run
+counts the unfinished jobs among those GitHub lists, and more can be left:
+GitHub lists a job that waits for another through `needs` only after that one
+has finished. Both were measured on 2026-12-24 on two runs of glyph-livefire,
+[51541689350](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51541689350)
+and
+[51541689490](https://github.com/akira-toriyama/glyph-livefire/actions/runs/51541689490).
 
 ## `cifail wait` — block until CI concludes
 

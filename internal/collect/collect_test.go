@@ -35,6 +35,7 @@ func (a fakeArchive) StepLog(name string, n int) (string, bool) {
 
 type fakeGH struct {
 	run        model.Run
+	resolveErr error
 	failedJobs []gh.FailedJob
 	allJobs    []gh.JobResult
 	archive    logArchive
@@ -45,7 +46,9 @@ type fakeGH struct {
 	annErr     error
 }
 
-func (f fakeGH) ResolveRedRun(context.Context, gh.Target) (model.Run, error) { return f.run, nil }
+func (f fakeGH) ResolveRedRun(context.Context, gh.Target) (model.Run, error) {
+	return f.run, f.resolveErr
+}
 func (f fakeGH) FailedJobs(context.Context, int64) ([]gh.FailedJob, error) {
 	return f.failedJobs, nil
 }
@@ -360,6 +363,62 @@ func TestCollectZeroFailingJobsSetsNote(t *testing.T) {
 	}
 	if len(res.Jobs) != 0 {
 		t.Errorf("Jobs = %+v, want empty", res.Jobs)
+	}
+}
+
+// A job can fail while another job of its run still waits for a runner. The archive of
+// such a run answers 404, so asking for it would end the collection (glyph-livefire run
+// 51541689350, 2026-12-24).
+func TestCollectReadsTheFailedJobsOfAnUnfinishedRun(t *testing.T) {
+	unfinished := &gh.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished: `cifail wait --run 1` waits for it")}
+	red := gh.JobResult{ID: 9, Name: "red", Status: "completed", Conclusion: "failure"}
+	for _, tc := range []struct {
+		name string
+		jobs []gh.JobResult
+		left string
+	}{
+		{"one job waits for a runner", []gh.JobResult{{ID: 7, Name: "queued", Status: "queued"}, red},
+			"1 of the 2 jobs listed so far has not finished"},
+		{"two jobs go on", []gh.JobResult{{ID: 7, Name: "queued", Status: "queued"}, {ID: 8, Name: "running", Status: "in_progress"}, red},
+			"2 of the 3 jobs listed so far have not finished"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeGH{
+				run:        model.Run{ID: 1, Status: "queued"},
+				resolveErr: unfinished,
+				failedJobs: []gh.FailedJob{{ID: 9, Name: "red", Conclusion: "failure"}},
+				allJobs:    tc.jobs,
+				logErr:     core.APIf("404 for the archive"),
+				logsByID:   map[int64]string{9: "##[error]boom"},
+			}
+			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+			if err != nil {
+				t.Fatalf("collectFrom: %v", err)
+			}
+			if res.Run.Status != "queued" || len(res.Jobs) != 1 || res.Jobs[0].Name != "red" {
+				t.Fatalf("result = %+v, want the queued run with its failed job", res)
+			}
+			if got := excerptLines(res.Jobs[0].FailedSteps[0].Excerpts); !slices.Equal(got, []string{"##[error]boom"}) {
+				t.Errorf("lines = %q, want the log of the job, asked for by id", got)
+			}
+			want := "run 1 has not finished: `cifail wait --run 1` waits for it; the jobs here are those that have failed so far, and " + tc.left
+			if res.Note != want {
+				t.Errorf("note:\n got %s\nwant %s", res.Note, want)
+			}
+		})
+	}
+}
+
+func TestCollectLeavesAnUnfinishedRunWithoutAFailedJobToItsError(t *testing.T) {
+	unfinished := &gh.UnfinishedRunError{Err: core.NoFailuref("run 1 has not finished")}
+	f := fakeGH{
+		run:        model.Run{ID: 1, Status: "in_progress"},
+		resolveErr: unfinished,
+		allJobs:    []gh.JobResult{{ID: 8, Name: "build", Status: "in_progress"}},
+	}
+	res, err := collectFrom(context.Background(), f, gh.Target{RunID: 1}, extract.Default(), false)
+	if res != nil || !errors.Is(err, unfinished) || core.ExitCode(err) != int(core.CodeNoFailure) {
+		t.Fatalf("got (%+v, %v), want only the error of the unfinished run, with code 1", res, err)
 	}
 }
 
