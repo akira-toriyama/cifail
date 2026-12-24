@@ -13,8 +13,8 @@ import (
 type Code int
 
 const (
-	CodeOK        Code = 0 // a red run, or a failed job of a run that has not finished, was found, and its log or its cause printed
-	CodeNoFailure Code = 1 // no red run for the target, or it has not finished and no job of it has failed (a soft miss, not an error)
+	CodeOK        Code = 0 // a red run, or a failed or cancelled job of a run that has not finished, was found, and its log or its cause printed
+	CodeNoFailure Code = 1 // no red run for the target, or it has not finished and no job of it has failed or was cancelled (a soft miss, not an error)
 	CodeUsage     Code = 2 // bad usage or invalid input — fix the args, do not retry
 	CodeAPI       Code = 3 // GitHub API / network / IO failure
 
@@ -61,8 +61,8 @@ func (e *TransientError) Unwrap() error { return e.Err }
 
 // UnfinishedRunError is the soft miss for a run named by its id that has not finished.
 // It is typed because `cifail --run` does not exit on it: a job of such a run can have
-// failed already, and the command prints the log of that job. Every other caller exits
-// on the wrapped Error.
+// failed or been cancelled already, and the command prints the log of the one and the
+// reason of the other. Every other caller exits on the wrapped Error.
 type UnfinishedRunError struct{ Err *Error }
 
 func (e *UnfinishedRunError) Error() string { return e.Err.Error() }
