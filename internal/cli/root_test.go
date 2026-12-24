@@ -126,9 +126,48 @@ func TestRunFlagExplainsEveryRedRun(t *testing.T) {
 	}
 }
 
-// A job can have failed while the run goes on, and prq then names `cifail --run` too.
-func TestRunFlagNamesWaitForAnUnfinishedRun(t *testing.T) {
-	f := &fakeGitHub{answers: map[string][]answer{runPath: {runIs("in_progress", "")}}}
+// A job can have failed while the run goes on, and prq then names `cifail --run` too. The
+// answer used to be exit 1 until the last job of the run had finished. The run is
+// glyph-livefire run 51541689350 (2026-12-24), where that job waited for a runner.
+func TestRunFlagReadsTheFailedJobsOfAnUnfinishedRun(t *testing.T) {
+	f := &fakeGitHub{answers: map[string][]answer{
+		runPath: {runIs("queued", "")},
+		runPath + "/jobs": {{200, `{"total_count":2,"jobs":[
+			{"id":8,"name":"queued","status":"queued","conclusion":null},
+			{"id":9,"name":"red","status":"completed","conclusion":"failure",
+			 "steps":[{"number":3,"name":"fail","conclusion":"failure",
+			           "started_at":"2026-12-24T08:04:15Z","completed_at":"2026-12-24T08:04:15Z"}]}]}`}},
+		"/actions/jobs/9/logs": {{200, "2026-12-24T08:04:15.4802853Z ##[error]the probe fails on purpose\n"}},
+	}}
+	stdout, err := runCifail(t, f, "--run", "7", "-R", "o/r")
+	if err != nil {
+		t.Fatalf("err = %v, want exit 0", err)
+	}
+	var res model.Result
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("stdout is not a result: %v\n%s", err, stdout)
+	}
+	if res.Run.Status != "queued" || res.Run.Conclusion != "" || len(res.Jobs) != 1 || res.Jobs[0].Name != "red" {
+		t.Errorf("result = %+v, want the queued run with the job that failed", res)
+	}
+	if !strings.Contains(stdout, "the probe fails on purpose") {
+		t.Errorf("stdout has no line of the failed job's log:\n%s", stdout)
+	}
+	want := "run 7 has not finished (status=\"queued\"): `cifail wait --run 7 -R o/r` waits for it and prints the verdict; " +
+		"the jobs here are those that have failed so far, and 1 of the 2 jobs listed so far has not finished"
+	if res.Note != want {
+		t.Errorf("note:\n got %s\nwant %s", res.Note, want)
+	}
+	if got := f.calls[logsPath]; got != 0 {
+		t.Errorf("asked for the archive %d times, want 0: GitHub has none until the run ends", got)
+	}
+}
+
+func TestRunFlagNamesWaitForAnUnfinishedRunWithoutAFailedJob(t *testing.T) {
+	f := &fakeGitHub{answers: map[string][]answer{
+		runPath:           {runIs("in_progress", "")},
+		runPath + "/jobs": {{200, `{"total_count":1,"jobs":[{"id":9,"name":"build","status":"in_progress","conclusion":null}]}`}},
+	}}
 	stdout, err := runCifail(t, f, "--run", "7", "-R", "o/r")
 	if code := core.ExitCode(err); code != 1 || stdout != "" {
 		t.Errorf("exit = %d, stdout = %q, want 1 and nothing", code, stdout)
@@ -138,12 +177,18 @@ func TestRunFlagNamesWaitForAnUnfinishedRun(t *testing.T) {
 	}
 }
 
+// flake and delta compare the failed jobs of a run that has all of them.
 func TestFlakeAndDeltaTakeOnlyAFailedRun(t *testing.T) {
 	for _, command := range []string{"flake", "delta"} {
-		f := &fakeGitHub{answers: map[string][]answer{runPath: {runIs("completed", "cancelled")}}}
-		stdout, err := runCifail(t, f, command, "7", "-R", "o/r")
-		if code := core.ExitCode(err); code != 1 || stdout != "" {
-			t.Errorf("%s: exit = %d (%v), stdout = %q, want 1 and nothing", command, code, err, stdout)
+		for _, run := range []answer{runIs("completed", "cancelled"), runIs("in_progress", "")} {
+			f := &fakeGitHub{answers: map[string][]answer{runPath: {run}}}
+			stdout, err := runCifail(t, f, command, "7", "-R", "o/r")
+			if code := core.ExitCode(err); code != 1 || stdout != "" {
+				t.Errorf("%s of %s: exit = %d (%v), stdout = %q, want 1 and nothing", command, run.body, code, err, stdout)
+			}
+			if got := f.calls[runPath+"/jobs"]; got != 0 {
+				t.Errorf("%s of %s: asked for the jobs %d times, want 0", command, run.body, got)
+			}
 		}
 	}
 }
