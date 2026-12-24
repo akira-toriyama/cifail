@@ -13,8 +13,9 @@ import (
 // the text keeps what a reader acts on:
 //
 //	line 1   conclusion, run count, elapsed seconds, short sha
-//	a block  per run that failed or has not finished, with its URL and, when
-//	         red, each failed step's annotations and excerpts
+//	a block  per run that failed or has not finished, with its URL: under a
+//	         red run each failed step's annotations and excerpts, and under
+//	         an unfinished one each job that has not finished
 //	a line   per remaining conclusion, naming its runs ("success: ci, lint")
 //	a line   saying what to do next when the verdict is not terminal
 //
@@ -83,6 +84,9 @@ func writeRunDetail(b *strings.Builder, r model.RunOutcome) {
 		fmt.Fprintf(b, " %s", r.HTMLURL)
 	}
 	b.WriteString("\n")
+	for _, j := range r.UnfinishedJobs {
+		fmt.Fprintf(b, "  job %q %s\n", j.Name, j.Status)
+	}
 	for _, j := range r.Jobs {
 		for _, s := range j.FailedSteps {
 			fmt.Fprintf(b, "  job %q step %d %q", j.Name, s.Number, s.Name)

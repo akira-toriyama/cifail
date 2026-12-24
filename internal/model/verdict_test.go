@@ -43,3 +43,29 @@ func TestVerdictFailureCarriesExcerpts(t *testing.T) {
 		t.Errorf("excerpt lines must survive marshal: %s", b)
 	}
 }
+
+// A reader of the JSON tells a run GitHub listed no unfinished job for from a run it
+// was not asked about, so the empty list is printed and the nil one is not.
+func TestUnfinishedJobsOfARun(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		jobs []UnfinishedJob
+		want string
+	}{
+		{"not asked for", nil, `{"id":7,"name":"ci","status":"in_progress","conclusion":""}`},
+		{"none listed", []UnfinishedJob{}, `{"id":7,"name":"ci","status":"in_progress","conclusion":"","unfinished_jobs":[]}`},
+		{"one queued", []UnfinishedJob{{ID: 9, Name: "test (macos)", Status: "queued", HTMLURL: "https://github.com/o/r/actions/runs/7/job/9"}},
+			`{"id":7,"name":"ci","status":"in_progress","conclusion":"",` +
+				`"unfinished_jobs":[{"id":9,"name":"test (macos)","status":"queued","html_url":"https://github.com/o/r/actions/runs/7/job/9"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := json.Marshal(RunOutcome{ID: 7, Name: "ci", Status: "in_progress", UnfinishedJobs: tc.jobs})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(b) != tc.want {
+				t.Errorf("got  %s\nwant %s", b, tc.want)
+			}
+		})
+	}
+}

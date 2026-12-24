@@ -50,7 +50,11 @@ func newWaitCmd() *cobra.Command {
 			"after the label or the edit: a wait that starts sooner judges by the older.\n\n" +
 			"The verdict is text: line 1 is the conclusion, then one block per run that\n" +
 			"failed or has not finished, then one line per other conclusion naming its\n" +
-			"runs. --json and --ndjson print the same verdict as JSON.\n\n" +
+			"runs. The block of a run that has not finished names each job of it that\n" +
+			"has not finished, with the status of the job. More jobs can be left: GitHub\n" +
+			"lists a job that waits for another through `needs` only after that one has\n" +
+			"finished. --json and --ndjson print the same verdict as JSON, with those\n" +
+			"jobs in runs[].unfinished_jobs.\n\n" +
 			"Name another target with one of --pr <n> (the pull request's head commit),\n" +
 			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
 			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
@@ -284,6 +288,34 @@ func (p *waitPoller) Excerpts(ctx context.Context, runID int64) (*model.Result, 
 
 func (p *waitPoller) Recheck(ctx context.Context, read model.Run) error {
 	return collect.Recheck(ctx, p.c, read)
+}
+
+// jobsTimeout is how long GitHub may take to list the jobs of every unfinished run.
+// wait asks after the ceiling of the call, and the default ceiling leaves a minute
+// before an agent's shell kills the command: a verdict without the jobs is worth more
+// than none.
+var jobsTimeout = 10 * time.Second
+
+// Jobs stops at the first run GitHub does not answer for.
+func (p *waitPoller) Jobs(ctx context.Context, runIDs []int64) (map[int64][]wait.JobState, error) {
+	limited, cancel := context.WithTimeout(ctx, jobsTimeout)
+	defer cancel()
+	out := make(map[int64][]wait.JobState, len(runIDs))
+	for _, id := range runIDs {
+		jobs, err := p.c.AllJobs(limited, id)
+		if err != nil {
+			if limited.Err() != nil && ctx.Err() == nil {
+				err = core.APIf("GitHub took longer than %s to list them", jobsTimeout)
+			}
+			return out, err
+		}
+		states := make([]wait.JobState, len(jobs))
+		for i, j := range jobs {
+			states[i] = wait.JobState{ID: j.ID, Name: j.Name, Status: j.Status, HTMLURL: j.HTMLURL}
+		}
+		out[id] = states
+	}
+	return out, nil
 }
 
 // normalizeSHA lowercases a full sha (see resolveWaitSHA for why the case matters).

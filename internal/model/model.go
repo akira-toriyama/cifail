@@ -102,4 +102,19 @@ type RunOutcome struct {
 	HTMLURL    string `json:"html_url,omitempty"`
 	Unlisted   bool   `json:"unlisted,omitempty"`
 	Jobs       []Job  `json:"jobs,omitempty"`
+	// UnfinishedJobs is there for a run that has not finished, once GitHub has
+	// listed the jobs of the run: nil means that it was not asked or did not
+	// answer, and an empty list that no job it lists is unfinished. The tag is
+	// omitzero and not omitempty, so that the empty list is printed as [].
+	UnfinishedJobs []UnfinishedJob `json:"unfinished_jobs,omitzero"`
+}
+
+// UnfinishedJob is a job that GitHub lists for a run and that has not completed.
+// GitHub lists a job that waits for another through `needs` only after that one
+// has finished, so a run can have more jobs to go than it has of these.
+type UnfinishedJob struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Status  string `json:"status"` // e.g. queued, in_progress
+	HTMLURL string `json:"html_url,omitempty"`
 }

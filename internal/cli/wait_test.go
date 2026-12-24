@@ -252,6 +252,9 @@ type fakeGitHub struct {
 	// is what it holds at request i for that other path. So the jobs of a run change with
 	// the run, however often the command asks for them.
 	with map[string]string
+	// hang names the paths that get no answer: a request for one ends when its context
+	// does.
+	hang map[string]bool
 }
 
 type answer struct {
@@ -263,6 +266,11 @@ func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	path := strings.TrimPrefix(r.URL.Path, "/repos/o/r")
 	if sha := r.URL.Query().Get("head_sha"); sha != "" {
 		path += "?head_sha=" + sha
+	}
+	if f.hang[path] {
+		f.calls[path]++
+		<-r.Context().Done()
+		return nil, r.Context().Err()
 	}
 	w := httptest.NewRecorder()
 	if script := f.answers[path]; len(script) > 0 {
@@ -693,6 +701,65 @@ func TestMaxBlockEndsTheCall(t *testing.T) {
 	stdout, err := runCifailContext(ctx, t, f, "wait", "-R", "o/r", "--run", "7", "--interval", "1ms", "--max-block", "20ms")
 	if code := core.ExitCode(err); code != int(core.CodeNotConcluded) || !strings.HasPrefix(stdout, "pending · 1 run · ") {
 		t.Errorf("exit = %d (%v), stdout = %q, want 124 and a pending verdict", code, err, stdout)
+	}
+}
+
+// The whole command on a run that does not finish, with the jobs GitHub lists for it
+// when the call ends.
+func TestWaitThatEndsPendingNamesTheUnfinishedJobs(t *testing.T) {
+	const needs = "more jobs can be left than the unfinished ones named here: " +
+		"GitHub lists a job that waits for another through `needs` only after that one has finished"
+	listed := jobsAre(`{"id":10,"name":"vet","status":"completed","conclusion":"success"}`,
+		`{"id":11,"name":"test (macos)","status":"queued","conclusion":null}`)
+	for _, tc := range []struct {
+		name string
+		jobs answer
+		hang bool
+		args []string
+		want string
+	}{
+		{"as text", listed, false, nil,
+			"pending · 1 run · 0s · 1c27b08\n" +
+				"in_progress: ci\n" +
+				"  job \"test (macos)\" queued\n" +
+				"note: " + needs + "\n" +
+				"next: not finished within this call; run the same command again to keep waiting\n"},
+		{"as JSON", listed, false, []string{"--ndjson"},
+			`{"sha":"1c27b08e9d","status":"in_progress","conclusion":"pending","elapsed_s":0,` +
+				`"runs":[{"id":7,"name":"ci","status":"in_progress","conclusion":"",` +
+				`"unfinished_jobs":[{"id":11,"name":"test (macos)","status":"queued"}]}],` +
+				`"budget":{"limit_bytes":0,"used_bytes":0,"omitted_lines":0},"note":"` + needs + `"}` + "\n"},
+		{"and stands when GitHub fails to list them", answer{502, "<html></html>"}, false, nil,
+			"pending · 1 run · 0s · 1c27b08\n" +
+				"in_progress: ci\n" +
+				"note: the jobs of 1 unfinished run(s) are not listed: " +
+				"GitHub GET /repos/o/r/actions/runs/7/jobs?per_page=100&page=1 failed (502 Bad Gateway)\n" +
+				"next: not finished within this call; run the same command again to keep waiting\n"},
+		{"and stands when GitHub does not answer in time", answer{}, true, nil,
+			"pending · 1 run · 0s · 1c27b08\n" +
+				"in_progress: ci\n" +
+				"note: the jobs of 1 unfinished run(s) are not listed: GitHub took longer than 5ms to list them\n" +
+				"next: not finished within this call; run the same command again to keep waiting\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := jobsTimeout
+			jobsTimeout = 5 * time.Millisecond
+			t.Cleanup(func() { jobsTimeout = old })
+			f := &fakeGitHub{
+				answers: map[string][]answer{runPath: {runIs("in_progress", "")}, jobsPath: {tc.jobs}},
+				hang:    map[string]bool{jobsPath: tc.hang},
+			}
+			args := append([]string{"wait", "-R", "o/r", "--run", "7", "--interval", "1ms", "--max-block", "20ms"}, tc.args...)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			stdout, err := runCifailContext(ctx, t, f, args...)
+			if code := core.ExitCode(err); code != int(core.CodeNotConcluded) || stdout != tc.want {
+				t.Errorf("exit = %d (%v), want 124; stdout:\n%s\nwant:\n%s", code, err, stdout, tc.want)
+			}
+			if got := f.calls[jobsPath]; got != 1 {
+				t.Errorf("asked for the jobs %d times, want 1", got)
+			}
+		})
 	}
 }
 

@@ -41,6 +41,14 @@ type RunState struct {
 	Unlisted bool
 }
 
+// JobState is a job of a run, as GitHub lists it.
+type JobState struct {
+	ID      int64
+	Name    string
+	Status  string // completed, or e.g. queued or in_progress
+	HTMLURL string
+}
+
 // Suite is a GitHub Actions check suite. Every workflow run reports into exactly one.
 type Suite struct {
 	ID         int64
@@ -69,6 +77,11 @@ type Poller interface {
 	// its result. A *core.StartedAgainError says that the run was started again while
 	// it was read. Any other error means that GitHub did not say.
 	Recheck(ctx context.Context, read model.Run) error
+	// Jobs returns the jobs GitHub lists for each of the runs, by run id. A run that
+	// the result lacks was not answered for, and the error says why. Run asks once,
+	// about the runs that have not finished, right before it returns a verdict that
+	// is not final. The adapter owns how long the answer may take.
+	Jobs(ctx context.Context, runIDs []int64) (map[int64][]JobState, error)
 }
 
 // Clock's Sleep returns the error of ctx when it is cancelled, so a Ctrl-C does not
@@ -123,10 +136,10 @@ func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, er
 		// not-yet-started (queued, zero StartedAt) run leaves it to MaxBlock.
 		unfinishedSince := earliestIncompleteStart(st.runs)
 		if !unfinishedSince.IsZero() && now.Sub(unfinishedSince) >= o.Timeout {
-			return st.pending("timed_out", clk, err), nil
+			return st.pending(ctx, p, "timed_out", clk, err)
 		}
 		if ceiling {
-			return st.pending("pending", clk, err), nil
+			return st.pending(ctx, p, "pending", clk, err)
 		}
 		d := o.Interval
 		switch {
@@ -225,22 +238,82 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 
 // pending is the verdict of a wait that ends before its runs are known to have
 // finished. When the last poll failed, with pollErr, the runs are as old as the last
-// poll GitHub answered.
-func (st *state) pending(conclusion string, clk Clock, pollErr error) model.Verdict {
-	v := pendingVerdict(st.sha, conclusion, st.runs, st.replaced, elapsedS(clk, earliestStart(st.runs)))
-	if pollErr == nil {
-		return v
+// poll GitHub answered. Their jobs are then not asked for: an answer would be newer
+// than the runs it is printed under, and GitHub has just failed to give one.
+//
+// The only error is that of ctx.
+func (st *state) pending(ctx context.Context, p Poller, conclusion string, clk Clock, pollErr error) (model.Verdict, error) {
+	v := model.Verdict{SHA: st.sha, Status: "in_progress", Conclusion: conclusion,
+		ElapsedS: elapsedS(clk, earliestStart(st.runs)), Runs: summaries(st.runs)}
+	notes := listNotes(st.runs, st.replaced)
+	limit, limited := errors.AsType[*core.RateLimitError](pollErr)
+	switch {
+	case pollErr == nil:
+		jobNotes, err := st.unfinishedJobs(ctx, p, v.Runs)
+		if err != nil {
+			return model.Verdict{}, err
+		}
+		notes = append(notes, jobNotes...)
+	case limited:
+		notes = append(notes, fmt.Sprintf("GitHub's API rate limit is used up until %s; the runs are as last seen before that",
+			limit.ResetAt.UTC().Format(time.RFC3339)))
+	default:
+		notes = append(notes, fmt.Sprintf("the last poll failed: %v; the runs are as last seen before that", pollErr))
 	}
-	note := fmt.Sprintf("the last poll failed: %v; the runs are as last seen before that", pollErr)
-	if limit, ok := errors.AsType[*core.RateLimitError](pollErr); ok {
-		note = fmt.Sprintf("GitHub's API rate limit is used up until %s; the runs are as last seen before that",
-			limit.ResetAt.UTC().Format(time.RFC3339))
+	v.Note = strings.Join(notes, "; ")
+	return v, nil
+}
+
+// needsNote keeps a reader from taking the unfinished jobs of a run for all that is
+// left of it.
+const needsNote = "more jobs can be left than the unfinished ones named here: GitHub lists a job that waits for another through `needs` only after that one has finished"
+
+// unfinishedJobs gives each run of outs that has not finished the jobs of it that have
+// not finished either, and returns what the note says about them. outs is in the order
+// of st.runs. A run known only through its check suite has no id to ask by.
+//
+// A failed request costs the verdict the jobs and nothing else, so the only error is
+// that of ctx: a Ctrl-C ends the request with an error like any other, and a verdict
+// would hide the Ctrl-C.
+func (st *state) unfinishedJobs(ctx context.Context, p Poller, outs []model.RunOutcome) ([]string, error) {
+	var ids []int64
+	for _, r := range st.runs {
+		if r.Status != "completed" && !r.Unlisted {
+			ids = append(ids, r.ID)
+		}
 	}
-	if v.Note != "" {
-		note = v.Note + "; " + note
+	if len(ids) == 0 {
+		return nil, nil
 	}
-	v.Note = note
-	return v
+	listed, err := p.Jobs(ctx, ids)
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
+	answered := 0
+	for i, r := range st.runs {
+		jobs, ok := listed[r.ID] // listed holds runs of ids only
+		if !ok {
+			continue
+		}
+		answered++
+		outs[i].UnfinishedJobs = []model.UnfinishedJob{}
+		for _, j := range jobs {
+			if j.Status != "completed" {
+				outs[i].UnfinishedJobs = append(outs[i].UnfinishedJobs,
+					model.UnfinishedJob{ID: j.ID, Name: j.Name, Status: j.Status, HTMLURL: j.HTMLURL})
+			}
+		}
+	}
+	var notes []string
+	if answered > 0 {
+		notes = append(notes, needsNote)
+	}
+	if err != nil {
+		// One line, like every note: an error can quote a response body.
+		notes = append(notes, fmt.Sprintf("the jobs of %d unfinished run(s) are not listed: %s",
+			len(ids)-answered, strings.Join(strings.Fields(err.Error()), " ")))
+	}
+	return notes, nil
 }
 
 // pollInterval is the pause before the next poll when the caller set none. It
@@ -365,11 +438,6 @@ func summaries(runs []RunState) []model.RunOutcome {
 			Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, Unlisted: r.Unlisted}
 	}
 	return outs
-}
-
-func pendingVerdict(sha, conclusion string, runs []RunState, replaced, elapsed int) model.Verdict {
-	return model.Verdict{SHA: sha, Status: "in_progress", Conclusion: conclusion,
-		ElapsedS: elapsed, Runs: summaries(runs), Note: strings.Join(listNotes(runs, replaced), "; ")}
 }
 
 func runFailed(conclusion string) bool {
