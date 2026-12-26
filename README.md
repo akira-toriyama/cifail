@@ -90,6 +90,14 @@ Authentication reuses the `gh` CLI token (`gh auth token`); cifail needs no
 setup of its own. Ctrl-C cancels the in-flight work (the `git`/`gh` child and
 any HTTP request) and exits `130`; a second Ctrl-C hard-kills.
 
+Without `--repo`, cifail reads owner/repo from the working directory's `origin`
+remote, as `git remote get-url origin` prints it (after any
+`url.<base>.insteadOf` rule), when its host names github.com: `github.com`,
+`ssh.github.com`, or an ssh config alias spelled `github.com.<name>` or
+`github.com-<name>`. cifail talks only to github.com, so a remote on any other
+host, GitHub Enterprise included, stops with exit `2`, and so does an alias of
+another spelling, which only the ssh config resolves: pass `--repo owner/repo`.
+
 The sections below hold what a help page has no room for: one example of each
 command's output, and the reasons behind its behavior.
 
