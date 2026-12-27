@@ -56,9 +56,14 @@ jobs:
 
       # The shared core runs only the seed corpus. The result does not depend on the
       # OS, so one leg is enough.
-      - name: fuzz smoke (extract)
+      #
+      # By default go shrinks each input that reaches new code for up to 60s. The
+      # workers all find the same one first, so all of them stop fuzzing to shrink
+      # it. 1x ends the shrinking after one run. The price is that a failing input
+      # stays as long as it was found.
+      - name: fuzz smoke (extract, 300,000 runs)
         if: runner.os == 'Linux'
-        run: go test -run='^$' -fuzz='^FuzzExtract$' -fuzztime=15s ./internal/extract
+        run: go test -run='^$' -fuzz='^FuzzExtract$' -fuzztime=300000x -fuzzminimizetime=1x ./internal/extract
 
       - name: smoke test
         run: |
