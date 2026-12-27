@@ -879,6 +879,84 @@ func TestWaitJudgesAWorkflowByItsNewestRun(t *testing.T) {
 	}
 }
 
+// The whole command on a run that the next push cancelled: with --follow it ends with the
+// result of the run of that push, and without it with the cancelled run.
+func TestWaitFollowsTheRunOfTheNextPush(t *testing.T) {
+	const sha, next = "1111111aaaa4f5061728394a5b6c7d8e9f001122", "2222222bbbb4f5061728394a5b6c7d8e9f001122"
+	runOf := func(id int, sha, status, conclusion string) string {
+		return fmt.Sprintf(`{"id":%d,"workflow_id":5,"check_suite_id":%d0,"name":"ci","event":"push","status":%q,"conclusion":%q,`+
+			`"head_branch":"main","head_sha":%q,"head_repository":{"full_name":"o/r"}}`, id, id, status, conclusion, sha)
+	}
+	list := func(runs ...string) answer {
+		return answer{200, fmt.Sprintf(`{"total_count":%d,"workflow_runs":[%s]}`, len(runs), strings.Join(runs, ","))}
+	}
+	const followed = "note: ci: run 7 was cancelled, and the newest run of its workflow, event and branch counts instead: run 8 of commit 2222222\n"
+	for _, tc := range []struct {
+		name string
+		args []string
+		exit int
+		want string
+	}{
+		{"a run", []string{"--run", "7", "--follow"}, 0,
+			"success · 1 run · 0s · 1111111\nsuccess: ci\n" + followed},
+		{"a commit", []string{"--sha", sha, "--follow"}, 0,
+			"success · 1 run · 0s · 1111111\nsuccess: ci\n" + followed},
+		{"as JSON", []string{"--run", "7", "--follow", "--ndjson"}, 0,
+			`{"sha":"` + sha + `","status":"completed","conclusion":"success","elapsed_s":0,` +
+				`"runs":[{"id":8,"name":"ci","status":"completed","conclusion":"success","event":"push","instead_of":7,"sha":"` + next + `"}],` +
+				`"budget":{"limit_bytes":0,"used_bytes":0,"omitted_lines":0},` + "\"note\":\"" + strings.TrimSuffix(strings.TrimPrefix(followed, "note: "), "\n") + "\"}\n"},
+		{"without the flag", []string{"--run", "7"}, 1,
+			"cancelled · 1 run · 0s · 1111111\ncancelled: ci (push)\n" +
+				"note: if a newer run of the same branch cancelled the run, the same command with --follow waits for the newer one\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			was, cancelled := runOf(7, sha, "in_progress", ""), runOf(7, sha, "completed", "cancelled")
+			f := &fakeGitHub{answers: map[string][]answer{
+				runPath:                         {{200, was}, {200, cancelled}},
+				"/actions/runs?head_sha=" + sha: {list(was), list(cancelled)},
+				"/commits/" + sha + "/check-suites": {{200, `{"total_count":1,"check_suites":[` +
+					`{"id":70,"status":"completed","conclusion":"cancelled","app":{"slug":"github-actions"}}]}`}},
+				// GitHub lists the newer run a poll late.
+				"/actions/workflows/5/runs": {list(cancelled), list(runOf(8, next, "queued", ""), cancelled),
+					list(runOf(8, next, "completed", "success"), cancelled)},
+			}}
+			stdout, err := runCifail(t, f, append([]string{"wait", "-R", "o/r", "--interval", "1ms"}, tc.args...)...)
+			if code := core.ExitCode(err); code != tc.exit || stdout != tc.want {
+				t.Errorf("exit = %d (%v), want %d; stdout:\n%s\nwant:\n%s", code, err, tc.exit, stdout, tc.want)
+			}
+		})
+	}
+}
+
+// A pull request has moved on to a new head commit when a push cancels a run of it.
+func TestACancelledRunOfAPullRequestNamesTheNextCommand(t *testing.T) {
+	const sha = "1111111aaaa4f5061728394a5b6c7d8e9f001122"
+	run := func(id int, conclusion string) string {
+		return fmt.Sprintf(`{"id":%d,"workflow_id":%d,"name":"ci-%d","event":"pull_request","status":"completed","conclusion":%q}`, id, id, id, conclusion)
+	}
+	older := strings.Replace(run(6, "success"), `"workflow_id":6`, `"workflow_id":7`, 1)
+	f := &fakeGitHub{answers: map[string][]answer{
+		"/pulls/9":                          {{200, `{"state":"closed","head":{"sha":"` + sha + `"}}`}},
+		"/actions/runs?head_sha=" + sha:     {{200, `{"total_count":2,"workflow_runs":[` + run(7, "cancelled") + `,` + older + `]}`}},
+		"/commits/" + sha + "/check-suites": {{200, `{"total_count":0,"check_suites":[]}`}},
+	}}
+	const want = "cancelled · 1 run · 0s · 1111111\ncancelled: ci-7 (pull_request)\n" +
+		"note: 1 older run(s) of this commit are left out: a newer run of the same workflow and event replaced each; " +
+		"if a push cancelled the run, the same command run again waits for the new head commit\n"
+	stdout, err := runCifail(t, f, "wait", "-R", "o/r", "--pr", "9", "--interval", "1ms")
+	if code := core.ExitCode(err); code != 1 || stdout != want {
+		t.Errorf("exit = %d (%v), want 1; stdout:\n%s\nwant:\n%s", code, err, stdout, want)
+	}
+}
+
+// The runs of one pull request would then be of two commits, and it is merged on one.
+func TestFollowIsRefusedWithAPullRequest(t *testing.T) {
+	stdout, err := runCifail(t, &fakeGitHub{}, "wait", "-R", "o/r", "--pr", "9", "--follow")
+	if code := core.ExitCode(err); code != int(core.CodeUsage) || stdout != "" || !strings.Contains(err.Error(), "`cifail wait --pr 9` waits for the new head commit") {
+		t.Errorf("exit = %d (%v), stdout = %q, want 2 and the command to run instead", code, err, stdout)
+	}
+}
+
 // withStartupGrace lets a test end a call with a --max-block of milliseconds, which is
 // under the least value the flag takes.
 func withStartupGrace(t *testing.T, d time.Duration) {
@@ -899,5 +977,5 @@ func resetWaitFlags() {
 	waitBudget, waitContext = 4096, 3
 	waitTimeout, waitMaxBlock, waitInterval = time.Minute, time.Minute, time.Second
 	waitSHA, waitRun, waitPR = "", 0, 0
-	waitJSON, waitNDJSON = false, false
+	waitJSON, waitNDJSON, waitFollow = false, false, false
 }

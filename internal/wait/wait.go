@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +36,11 @@ type RunState struct {
 	Conclusion   string
 	Event        string
 	HTMLURL      string
+	SHA          string
 	StartedAt    time.Time
+	// InsteadOf is the id of the cancelled run that this one took the place of, or 0
+	// (see follow).
+	InsteadOf int64
 	// Unlisted marks a run built from a check suite that no listed run belongs
 	// to (see withUnlisted). It has no ID and no logs.
 	Unlisted bool
@@ -65,6 +70,10 @@ type Poller interface {
 	// Runs returns the current snapshot of the runs being waited on: every run
 	// of a commit, or the one run `wait --run` names. The adapter owns which.
 	Runs(ctx context.Context) ([]RunState, error)
+	// Newer returns the newest run that the same workflow, event and branch have had since
+	// the run runID, which the last Runs returned, and false when there is none. Run asks
+	// only with Options.Follow.
+	Newer(ctx context.Context, runID int64) (RunState, bool, error)
 	// Suites returns the commit's GitHub Actions check suites, or nil when the
 	// target is one run. Run asks only when every listed run has completed.
 	Suites(ctx context.Context) ([]Suite, error)
@@ -95,7 +104,8 @@ type Options struct {
 	Timeout      time.Duration // overall deadline, from the start of the earliest unfinished run
 	Interval     time.Duration // pause between polls; zero picks it by pollInterval
 	MaxBlock     time.Duration // per-invocation ceiling (shell-safety); returns pending
-	StartupGrace time.Duration
+	StartupGrace time.Duration // how long GitHub gets to list a run that it has started
+	Follow       bool          // judge a cancelled run by the newest run of its branch
 }
 
 // Run waits out a rate limit, polls again after a transient failure up to
@@ -170,13 +180,18 @@ type state struct {
 	sha  string
 	runs []RunState
 	// replaced is how many listed runs current.Of left out of runs.
-	replaced    int
+	replaced int
+	// cancelledSince is when, with Options.Follow, a poll first found a cancelled run and
+	// no newer one. It is zero while there is no such run.
+	cancelledSince time.Time
+
 	seenRuns    bool
 	failedPolls int // transient failures since the last poll that succeeded
 	// logless is the verdict of a commit that is known to be red, kept while a
-	// request is still worth making again: the one for a log, or the one that asks
-	// about a run once more. When the polls after it fail too, the wait ends with
-	// this verdict and not with their error.
+	// request is still worth making again: the one for a log, the one that asks about a
+	// run once more, or the one for the run that cancelled another. When the polls after
+	// it fail too, or the call ends, the wait ends with this verdict and not with their
+	// error.
 	logless *model.Verdict
 }
 
@@ -198,6 +213,11 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		return current.Run{ID: r.ID, WorkflowID: r.WorkflowID, Event: r.Event}
 	})
 	replaced := len(listed) - len(runs)
+	if o.Follow {
+		if runs, err = follow(ctx, p, runs); err != nil {
+			return nil, err
+		}
+	}
 	// The run list is a search and can lag: a queued run was missing from it
 	// for minutes while every listed run was green (chord pull request 245,
 	// 2026-12-07), and wait reported success. So before a list with nothing
@@ -224,7 +244,18 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 	st.seenRuns = true
 	if !allCompleted(runs) {
 		st.logless = nil // a rerun, or a run that began after the red one
+		st.cancelledSince = time.Time{}
 		return nil, nil
+	}
+	// GitHub can show a run as cancelled before it lists the run that cancelled it: the
+	// list was 3 seconds late after 1 of 3 pushes (glyph-livefire, 2026-12-27). A commit
+	// that is red for another run too stays red whatever the newer run does.
+	unfollowed := o.Follow && overallConclusion(runs) == "cancelled"
+	switch {
+	case !unfollowed:
+		st.cancelledSince = time.Time{}
+	case st.cancelledSince.IsZero():
+		st.cancelledSince = clk.Now()
 	}
 	v, err := st.terminalVerdict(ctx, p, elapsedS(clk, earliestStart(runs)))
 	if err != nil {
@@ -233,7 +264,34 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		}
 		return nil, err
 	}
+	if unfollowed && clk.Now().Sub(st.cancelledSince) < o.StartupGrace {
+		st.logless = v
+		return nil, nil
+	}
 	return v, nil
+}
+
+// follow puts in the place of each cancelled run the newest run that the same workflow,
+// event and branch have had since, so that the verdict waits for it. It asks at each poll,
+// so a run that is cancelled in its turn gives way to the next. A newer run is all it
+// goes by, and not who cancelled the run: a run that was cancelled by hand, or by the
+// re-run of an older commit, has no newer one until the next push, and stays cancelled.
+func follow(ctx context.Context, p Poller, runs []RunState) ([]RunState, error) {
+	out := slices.Clone(runs)
+	for i, r := range runs {
+		if r.Conclusion != "cancelled" {
+			continue
+		}
+		newer, ok, err := p.Newer(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			newer.InsteadOf = r.ID
+			out[i] = newer
+		}
+	}
+	return out, nil
 }
 
 // pending is the verdict of a wait that ends before its runs are known to have
@@ -246,7 +304,7 @@ func (st *state) pending(ctx context.Context, p Poller, conclusion string, clk C
 	v := model.Verdict{SHA: st.sha, Status: "in_progress", Conclusion: conclusion,
 		ElapsedS: elapsedS(clk, earliestStart(st.runs)), Runs: summaries(st.runs),
 		UnfinishedS: elapsedS(clk, earliestIncompleteStart(st.runs))}
-	notes := listNotes(st.runs, st.replaced)
+	notes := st.listNotes()
 	limit, limited := errors.AsType[*core.RateLimitError](pollErr)
 	switch {
 	case pollErr == nil:
@@ -414,14 +472,24 @@ func withUnlisted(runs, listed []RunState, suites []Suite) []RunState {
 }
 
 // listNotes says, once per verdict, what a reader of the commit's run list would
-// not expect: runs that are left out, and runs that carry no id or name.
-func listNotes(runs []RunState, replaced int) []string {
+// not expect: runs that are left out, runs of another commit, runs that carry no id or
+// name, and a cancelled run that follow found no newer run for.
+func (st *state) listNotes() []string {
 	var notes []string
-	if replaced > 0 {
-		notes = append(notes, fmt.Sprintf("%d older run(s) of this commit are left out: a newer run of the same workflow and event replaced each", replaced))
+	if st.replaced > 0 {
+		notes = append(notes, fmt.Sprintf("%d older run(s) of this commit are left out: a newer run of the same workflow and event replaced each", st.replaced))
+	}
+	for _, r := range st.runs {
+		if r.InsteadOf != 0 {
+			notes = append(notes, fmt.Sprintf("%s: run %d was cancelled, and the newest run of its workflow, event and branch counts instead: run %d of commit %s",
+				r.Name, r.InsteadOf, r.ID, r.SHA[:min(7, len(r.SHA))]))
+		}
+	}
+	if !st.cancelledSince.IsZero() {
+		notes = append(notes, "no newer run was found to follow in the place of a cancelled one")
 	}
 	unlisted := 0
-	for _, r := range runs {
+	for _, r := range st.runs {
 		if r.Unlisted {
 			unlisted++
 		}
@@ -437,6 +505,9 @@ func summaries(runs []RunState) []model.RunOutcome {
 	for i, r := range runs {
 		outs[i] = model.RunOutcome{ID: r.ID, Name: r.Name, Status: r.Status,
 			Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, Unlisted: r.Unlisted}
+		if r.InsteadOf != 0 {
+			outs[i].InsteadOf, outs[i].SHA = r.InsteadOf, r.SHA
+		}
 	}
 	return outs
 }
@@ -493,7 +564,7 @@ func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*m
 	outs := summaries(st.runs)
 	var retry error
 	var budget model.Budget
-	notes := listNotes(st.runs, st.replaced)
+	notes := st.listNotes()
 	read := map[int]model.Run{} // by the index in st.runs
 	for i, r := range st.runs {
 		// Red with no step logs to download: a conclusion such as

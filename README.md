@@ -400,6 +400,51 @@ Two pull requests with one head commit share the newest run, on GitHub too: with
 [a newer green one](https://github.com/akira-toriyama/glyph-livefire/pull/267),
 prq read `CLEAN` for both. Not measured: one commit on two branches.
 
+`--follow` waits for the run that replaced a cancelled one. With
+`cancel-in-progress`, the next push to a branch cancels the runs of the commit
+before it, and a plain `wait` on that commit ends with exit `1`. With the flag,
+the newest run that the same workflow, event and branch have had since counts in
+the place of the cancelled run, and `wait` waits for it:
+
+```console
+$ cifail wait --sha f5ada8d --follow -R akira-toriyama/glyph-livefire
+success · 2 runs · 183s · f5ada8d
+success: probe-follow, probe-steady
+note: probe-follow: run 52098594374 was cancelled, and the newest run of its workflow, event and branch counts instead: run 52098649899 of commit e2f1a01
+```
+
+Exit `0` then says that the newer run is green, on its own commit, so it is a
+flag and not the default: a caller that acts on the commit it named must not
+take the result of another commit for it. Line 1 and `sha` name the commit that
+was asked for. In JSON the newer run has `instead_of`, the id of the cancelled
+run, and `sha`, its own commit. Only a cancelled run gives way. The other runs of
+the commit count as they are, and so does a run that failed.
+
+`wait` does not ask who cancelled the run. It goes by whether a newer run is
+there. A run that a person cancelled has none until the next push, and neither
+has a run that the re-run of an older commit cancelled. `wait` does not go back
+to the older commit, which lacks the change that is waited for. It looks for a
+newer run for one minute, because GitHub can show a run as cancelled before it
+lists the newer one, and then exits `1`.
+
+`--follow` does not go with `--pr`, because the verdict would mix the runs of two
+commits of the pull request. After a push, `cifail wait --pr <n>` waits for the
+new head commit.
+
+These races were run on glyph-livefire on 2026-12-27, each on a branch whose
+workflow has `cancel-in-progress`:
+
+| What happens to the run that `wait --follow` waits for | `cifail wait` |
+|---|---|
+| a push cancels it, and the next push cancels the run of that one | waits for the third run, then exit `0` |
+| a push cancels it, and the run of that push fails | exit `1` with the log of the newer run |
+| the re-run of the run before it cancels it | exit `1`, `cancelled`, and the note says that no newer run was found |
+
+In 1 of 3 other pushes there, GitHub showed the run as cancelled about 3 seconds
+before the workflow's run list had the newer run.
+`TestWaitFollowsTheRunOfTheNextPush` runs the whole command against a scripted
+GitHub that lists the newer run late.
+
 The run list GitHub returns for a commit can lag behind the commit's check
 suites: a queued run can be missing from it while every listed run is green. So
 before `wait` reports a list with nothing left to wait for, it reads the

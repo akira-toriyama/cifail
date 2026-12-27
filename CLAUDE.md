@@ -153,6 +153,16 @@ error の code は `3` である。`wait` の外に出たら bug で、`wait` �
 見るかは prq と同じにしてあり、変えるときは prq と一緒に変える。外した run の check suite は「一覧に run の無い
 suite」ではないので、`withUnlisted` には外す前の一覧を渡す。
 
+`wait --follow` は、`cancelled` で終わった run の代わりに、同じ workflow・event・branch の最も新しい run を数える
+（`wait.follow`、`gh.NewerRun`）。既定にしないのは、`0` が「名指した commit が緑」を意味するからである。poll のたびに
+聞き直すので、移った先の run の id は覚えない。続けて取り消されても、打ち直しても、同じ規則で最も新しい run に着く。
+見るのは id が大きい run があるかどうかだけで、誰が取り消したかは見ない。人間が取り消した run と、古い commit の run の
+走り直しが取り消した run には、id の大きい run が無いので、`cancelled`（`1`）で終わる。古い commit の run には戻らない。
+待っている変更が入っていないからである。GitHub は、run を `cancelled` と答えた後で、新しい run を一覧に出すことが
+ある。だから、新しい run が無くても `Options.StartupGrace` の間は聞き直し、その間の verdict は `state.logless` に置く。
+event も同じでなければならないのは、`internal/current` と同じ理由である。`--pr` とは組み合わせられない。2 つの commit の
+run が混ざった verdict になり、`--pr` は打ち直せば新しい head を待つ。測定は README の「`cifail wait`」にある。
+
 `wait` は、既定の出力が JSON ではなくテキストである唯一のコマンドである。呼び出し側は verdict を読んで行動するが、
 JSON の形は、読む前に整形し直さなければならない。`--json` / `--ndjson` は、`model.Verdict` をそのまま出力する。
 このテキストは interface である。`internal/cli/waittext_test.go` が 1 行ずつ固定しているので、2 つは一緒に変える。

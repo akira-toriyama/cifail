@@ -29,6 +29,7 @@ var (
 	waitContext  int
 	waitJSON     bool
 	waitNDJSON   bool
+	waitFollow   bool
 )
 
 func newWaitCmd() *cobra.Command {
@@ -59,6 +60,14 @@ func newWaitCmd() *cobra.Command {
 			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
 			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
 			"of the three needs a checkout.\n\n" +
+			"--follow is for a branch whose next push cancels the runs of the commit before\n" +
+			"it (cancel-in-progress). In the place of a cancelled run, wait then takes the\n" +
+			"newest run that the same workflow, event and branch have had since, and waits\n" +
+			"for it: exit 0 says that this newer run is green, on its own commit. A note\n" +
+			"names both runs and that commit, and the JSON has them in runs[].instead_of,\n" +
+			"id and sha. The other runs stay those of the target. A run that was cancelled\n" +
+			"by hand, or by a re-run of an older commit, has no newer run: wait looks for\n" +
+			"one for 1m, then exits 1. Without --follow, a cancelled run is red at once.\n\n" +
 			"--max-block is how long this one call waits, 9m by default. If CI is still\n" +
 			"running then, the call prints conclusion=pending and exits 124: run the same\n" +
 			"command again to resume (elapsed is measured from the run's start, so it\n" +
@@ -88,6 +97,8 @@ func newWaitCmd() *cobra.Command {
 			"  cifail wait --pr 42 -R owner/repo\n\n" +
 			"  # one run by id: a dispatched workflow, a rerun, a release\n" +
 			"  cifail wait --run 28083877791 -R owner/repo\n\n" +
+			"  # a merge on main, whose runs the next merge cancels\n" +
+			"  cifail wait --sha main --follow -R owner/repo\n\n" +
 			"  # one call of up to an hour, where the caller lets a command run that long\n" +
 			"  cifail wait --pr 42 --max-block 60m --timeout 60m\n\n" +
 			"  # a shorter deadline and a tighter budget, as compact JSON\n" +
@@ -102,6 +113,7 @@ func newWaitCmd() *cobra.Command {
 	f.StringVar(&waitSHA, "sha", "", "commit to wait on: a full or short sha, a branch or a tag (default: HEAD of the working dir)")
 	f.IntVar(&waitPR, "pr", 0, "wait on the head commit of this pull request number")
 	f.Int64Var(&waitRun, "run", 0, "wait on this one workflow run id instead of every run of a commit")
+	f.BoolVar(&waitFollow, "follow", false, "judge a cancelled run by the newest run that its workflow, event and branch have had since (not with --pr)")
 	f.DurationVar(&waitTimeout, "timeout", wait.DefaultTimeout, "overall deadline, counted from the start of the earliest unfinished run, not from this call")
 	f.DurationVar(&waitMaxBlock, "max-block", wait.DefaultMaxBlock, "how long this one call waits before it prints conclusion=pending and exits 124, at least 1m")
 	f.DurationVar(&waitInterval, "interval", 0, "pause between polls (default: 10s, then 30s once the runs are 2m old and 1m once they are 10m old)")
@@ -153,6 +165,10 @@ func runWait(cmd *cobra.Command, args []string) error {
 	if n := countSet(waitRun != 0, waitPR != 0, waitSHA != ""); n > 1 {
 		return core.Usagef("--run, --pr and --sha each name the target: pass at most one")
 	}
+	if waitFollow && waitPR != 0 {
+		// It would mix the runs of two commits, and the pull request is judged by one.
+		return core.Usagef("--follow does not go with --pr: after a push, `cifail wait --pr %d` waits for the new head commit", waitPR)
+	}
 	ctx := cmd.Context()
 
 	dir, err := os.Getwd()
@@ -173,12 +189,18 @@ func runWait(cmd *cobra.Command, args []string) error {
 
 	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun}, realClock{}, wait.Options{
 		Timeout: waitTimeout, Interval: waitInterval,
-		MaxBlock: waitMaxBlock, StartupGrace: startupGrace,
+		MaxBlock: waitMaxBlock, StartupGrace: startupGrace, Follow: waitFollow,
 	})
 	if err != nil {
 		return interruptOr(ctx, err)
 	}
 
+	if v.Conclusion == "cancelled" && !waitFollow {
+		if v.Note != "" {
+			v.Note += "; "
+		}
+		v.Note += afterCancel()
+	}
 	switch {
 	case waitNDJSON:
 		printCompact(v)
@@ -191,6 +213,14 @@ func runWait(cmd *cobra.Command, args []string) error {
 		return &core.Error{Code: code, Silent: true}
 	}
 	return nil
+}
+
+// afterCancel is the note on a cancelled run for a call without --follow.
+func afterCancel() string {
+	if waitPR != 0 {
+		return "if a push cancelled the run, the same command run again waits for the new head commit"
+	}
+	return "if a newer run of the same branch cancelled the run, the same command with --follow waits for the newer one"
 }
 
 type waitResolver interface {
@@ -239,6 +269,8 @@ type waitPoller struct {
 	dir   string
 	sha   string
 	runID int64
+	// last is what the last Runs returned, by run id.
+	last map[int64]gh.RunSummary
 }
 
 func (p *waitPoller) Target(ctx context.Context) (string, error) {
@@ -256,11 +288,22 @@ func (p *waitPoller) Runs(ctx context.Context) ([]wait.RunState, error) {
 		return nil, err
 	}
 	states := make([]wait.RunState, len(runs))
+	p.last = make(map[int64]gh.RunSummary, len(runs))
 	for i, r := range runs {
-		states[i] = wait.RunState{ID: r.ID, WorkflowID: r.WorkflowID, CheckSuiteID: r.CheckSuiteID, Name: r.Name,
-			Status: r.Status, Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
+		states[i] = runState(r)
+		p.last[r.ID] = r
 	}
 	return states, nil
+}
+
+func (p *waitPoller) Newer(ctx context.Context, runID int64) (wait.RunState, bool, error) {
+	newer, ok, err := p.c.NewerRun(ctx, p.last[runID])
+	return runState(newer), ok, err
+}
+
+func runState(r gh.RunSummary) wait.RunState {
+	return wait.RunState{ID: r.ID, WorkflowID: r.WorkflowID, CheckSuiteID: r.CheckSuiteID, Name: r.Name, SHA: r.HeadSHA,
+		Status: r.Status, Conclusion: r.Conclusion, Event: r.Event, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
 }
 
 // Suites is nil for --run: that target is one run by id, so a run missing from

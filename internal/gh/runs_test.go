@@ -122,3 +122,45 @@ func TestActionsSuitesUnknownCommitIsUsage(t *testing.T) {
 		t.Fatalf("err = %v, want a CodeUsage error", err)
 	}
 }
+
+func TestNewerRun(t *testing.T) {
+	was := RunSummary{ID: 7, WorkflowID: 5, Event: "pull_request", HeadBranch: "wo/a&b", HeadRepo: "o/r"}
+	const list = `{"total_count":4,"workflow_runs":[
+		{"id":10,"workflow_id":5,"event":"pull_request","head_branch":"wo/a&b","head_sha":"fork","head_repository":{"full_name":"fork/r"}},
+		{"id":8,"workflow_id":5,"event":"pull_request","head_branch":"wo/a&b","head_sha":"next","head_repository":{"full_name":"o/r"}},
+		{"id":9,"workflow_id":5,"event":"pull_request","head_branch":"wo/a&b","head_sha":"newest","status":"queued","head_repository":{"full_name":"o/r"}},
+		{"id":6,"workflow_id":5,"event":"pull_request","head_branch":"wo/a&b","head_sha":"older","head_repository":{"full_name":"o/r"}}]}`
+	with := func(r RunSummary, change func(*RunSummary)) RunSummary { change(&r); return r }
+	for _, tc := range []struct {
+		name  string
+		run   RunSummary
+		want  string // the sha of the newer run; empty for none
+		asked int
+	}{
+		{"the newest by id, and not the run of a fork", was, "newest", 1},
+		{"none is newer", with(was, func(r *RunSummary) { r.ID = 9 }), "", 1},
+		{"a run of no branch is not asked about", with(was, func(r *RunSummary) { r.HeadBranch = "" }), "", 0},
+		{"a run of no workflow is not asked about", with(was, func(r *RunSummary) { r.WorkflowID = 0 }), "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked++
+				q := r.URL.Query()
+				if r.URL.Path != "/repos/o/r/actions/workflows/5/runs" || q.Get("branch") != "wo/a&b" || q.Get("event") != "pull_request" {
+					t.Errorf("asked for %s", r.URL)
+				}
+				_, _ = io.WriteString(w, list)
+			}))
+			defer srv.Close()
+			c := &Client{Owner: "o", Repo: "r", token: "t", http: srv.Client(), base: srv.URL}
+			got, ok, err := c.NewerRun(context.Background(), tc.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != (tc.want != "") || ok && got.HeadSHA != tc.want || asked != tc.asked {
+				t.Errorf("got %+v, %v after %d requests; want the run of %q after %d", got, ok, asked, tc.want, tc.asked)
+			}
+		})
+	}
+}

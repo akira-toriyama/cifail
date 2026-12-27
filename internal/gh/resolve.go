@@ -37,6 +37,10 @@ type apiRun struct {
 	HTMLURL      string    `json:"html_url"`
 	CreatedAt    time.Time `json:"created_at"`
 	RunStartedAt time.Time `json:"run_started_at"`
+	// HeadRepository is empty when the fork the run came from was deleted.
+	HeadRepository struct {
+		FullName string `json:"full_name"`
+	} `json:"head_repository"`
 }
 
 type apiRunList struct {
@@ -277,5 +281,7 @@ func toRunSummary(r apiRun) RunSummary {
 		HTMLURL:      r.HTMLURL,
 		StartedAt:    r.RunStartedAt,
 		HeadSHA:      r.HeadSHA,
+		HeadBranch:   r.HeadBranch,
+		HeadRepo:     r.HeadRepository.FullName,
 	}
 }
