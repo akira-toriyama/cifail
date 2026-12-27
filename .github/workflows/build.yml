@@ -21,6 +21,7 @@ jobs:
     uses: akira-toriyama/.github/.github/workflows/go-ci.yml@v2
     with:
       go-version-file: go.mod
+      deadcode: true
 
   # Do the tests this pull request adds actually bite? The gate runs them against
   # the source BEFORE the pull request and fails the ones that all still pass — a

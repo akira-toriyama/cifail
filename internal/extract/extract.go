@@ -98,10 +98,6 @@ func stepShares(logs [][]string, cfg Config) ([]int, int) {
 	return shares, sum
 }
 
-func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
-	return extractLines(step, splitLog(step.Log), budget, cfg)
-}
-
 // extractLines reserves a few lines at both ends before the errors compete, so that a
 // log full of matches still shows where it started and where it ended. Only the
 // strongest error goes before them.
