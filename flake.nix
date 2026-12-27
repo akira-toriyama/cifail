@@ -1,9 +1,9 @@
 {
   # cifail — `nix run github:akira-toriyama/cifail` or `nix profile install`.
   #
-  # vendorHash pins the vendored go modules; when go.mod/go.sum change, set it
-  # back to pkgs.lib.fakeHash, run `nix build`, and paste the hash nix prints
-  # ("got: sha256-...").
+  # vendorHash pins the vendored go modules; when go.mod/go.sum change, run
+  # `sh scripts/repin-vendorhash.sh` (the hub's fleet-repin runs it on
+  # dependabot branches).
   description = "Bounded, high-signal extractor of a GitHub Actions run's failing logs (for agents)";
 
   inputs = {
