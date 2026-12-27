@@ -53,6 +53,10 @@ func TestFollowWaitsForTheRunThatReplacedACancelledOne(t *testing.T) {
 		{"it is cancelled, and GitHub lists the next one late",
 			[]RunState{at(completed(5, "ci", "cancelled"), next), at(completed(8, "ci", "success"), last)},
 			"success", 0, 8, last, "3333333", 10 * time.Second},
+		{"GitHub lists it late, and over a minute later the next one too",
+			slices.Concat([]RunState{{}}, slices.Repeat([]RunState{at(running(5, "ci"), next)}, 7),
+				[]RunState{at(completed(5, "ci", "cancelled"), next), at(completed(8, "ci", "success"), last)}),
+			"success", 0, 8, last, "3333333", 90 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := newClock()

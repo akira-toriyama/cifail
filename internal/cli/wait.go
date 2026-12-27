@@ -66,8 +66,9 @@ func newWaitCmd() *cobra.Command {
 			"for it: exit 0 says that this newer run is green, on its own commit. A note\n" +
 			"names both runs and that commit, and the JSON has them in runs[].instead_of,\n" +
 			"id and sha. The other runs stay those of the target. A run that was cancelled\n" +
-			"by hand, or by a re-run of an older commit, has no newer run: wait looks for\n" +
-			"one for 1m, then exits 1. Without --follow, a cancelled run is red at once.\n\n" +
+			"by hand, or by a re-run of an older commit, has no newer run until the next\n" +
+			"push: wait looks for one for 1m, then exits 1. Without --follow, a cancelled\n" +
+			"run is red at once.\n\n" +
 			"--max-block is how long this one call waits, 9m by default. If CI is still\n" +
 			"running then, the call prints conclusion=pending and exits 124: run the same\n" +
 			"command again to resume (elapsed is measured from the run's start, so it\n" +
