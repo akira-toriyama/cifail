@@ -29,8 +29,9 @@ go vet -tags live ./...
 echo "→ go test -race"
 go test -race ./...
 
-echo "→ fuzz smoke (extract budget invariants, 5s)"
-go test -run='^$' -fuzz='^FuzzExtract$' -fuzztime=5s ./internal/extract
+# build.yml gives the reason for -fuzzminimizetime.
+echo "→ fuzz smoke (extract budget invariants, 100,000 runs)"
+go test -run='^$' -fuzz='^FuzzExtract$' -fuzztime=100000x -fuzzminimizetime=1x ./internal/extract
 
 if command -v golangci-lint >/dev/null 2>&1; then
   echo "→ golangci-lint"
