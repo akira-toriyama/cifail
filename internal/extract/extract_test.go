@@ -8,6 +8,13 @@ import (
 	"unicode/utf8"
 )
 
+// ExtractStep runs Extract on one step, which then has the whole budget to itself.
+func ExtractStep(step StepInput, budget int, cfg Config) StepOutput {
+	cfg.BudgetBytes = budget
+	outs, _ := Extract([]StepInput{step}, cfg)
+	return outs[0]
+}
+
 func linesOf(o StepOutput) []string {
 	var got []string
 	for _, e := range o.Excerpts {
