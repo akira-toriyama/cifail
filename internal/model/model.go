@@ -105,7 +105,12 @@ type RunOutcome struct {
 	Event      string `json:"event,omitempty"`
 	HTMLURL    string `json:"html_url,omitempty"`
 	Unlisted   bool   `json:"unlisted,omitempty"`
-	Jobs       []Job  `json:"jobs,omitempty"`
+	// InsteadOf is there for a run that `wait --follow` took in the place of a cancelled
+	// one: the id of the cancelled run. SHA is then the commit of this run, which is not
+	// the commit of the verdict.
+	InsteadOf int64  `json:"instead_of,omitempty"`
+	SHA       string `json:"sha,omitempty"`
+	Jobs      []Job  `json:"jobs,omitempty"`
 	// UnfinishedJobs is there for a run that has not finished, once GitHub has
 	// listed the jobs of the run: nil means that it was not asked or did not
 	// answer, and an empty list that no job it lists is unfinished. The tag is

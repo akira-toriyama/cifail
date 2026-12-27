@@ -67,6 +67,12 @@ type fakePoller struct {
 	jobsErr   error
 	jobsErrAt int64
 	jobsAsked [][]int64
+
+	// newer is what Newer finds for a run, by the id of the run and in the order of the
+	// calls. A zero RunState is none, and the last entry repeats.
+	newer      map[int64][]RunState
+	newerErr   error
+	newerAsked []int64
 }
 
 func (p *fakePoller) Target(context.Context) (string, error) {
@@ -125,6 +131,28 @@ func (p *fakePoller) Excerpts(_ context.Context, id int64) (*model.Result, error
 		res = &named
 	}
 	return res, nil
+}
+
+func (p *fakePoller) Newer(_ context.Context, id int64) (RunState, bool, error) {
+	if err := p.limited(); err != nil {
+		return RunState{}, false, err
+	}
+	n := 0
+	for _, asked := range p.newerAsked {
+		if asked == id {
+			n++
+		}
+	}
+	p.newerAsked = append(p.newerAsked, id)
+	if p.newerErr != nil {
+		return RunState{}, false, p.newerErr
+	}
+	script := p.newer[id]
+	if len(script) == 0 {
+		return RunState{}, false, nil
+	}
+	r := script[min(n, len(script)-1)]
+	return r, r.ID != 0, nil
 }
 
 func (p *fakePoller) logAsked(id int64) {

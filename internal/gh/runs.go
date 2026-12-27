@@ -23,6 +23,8 @@ type RunSummary struct {
 	HTMLURL      string
 	StartedAt    time.Time
 	HeadSHA      string
+	HeadBranch   string
+	HeadRepo     string // owner/repo that HeadBranch is a branch of: a fork, for its pull request
 }
 
 // BranchRuns returns true when the branch has more runs than perPage, so that a cut
@@ -69,6 +71,28 @@ func (c *Client) runsForSHA(ctx context.Context, sha string) ([]apiRun, error) {
 		page++
 	}
 	return out, nil
+}
+
+// NewerRun returns the newest run that the event of run r started of its workflow on its
+// branch, and false when no run is newer than r. Newest is by run id, as in
+// internal/current: a re-run keeps its id. Two forks can each have a branch of the same
+// name, and the API's branch filter does not tell them apart.
+func (c *Client) NewerRun(ctx context.Context, r RunSummary) (RunSummary, bool, error) {
+	if r.WorkflowID == 0 || r.HeadBranch == "" {
+		return RunSummary{}, false, nil // an empty branch filter would match every branch
+	}
+	v := url.Values{"branch": {r.HeadBranch}, "event": {r.Event}, "per_page": {"30"}}
+	var list apiRunList
+	if err := c.getJSON(ctx, c.repoPath(fmt.Sprintf("/actions/workflows/%d/runs?%s", r.WorkflowID, v.Encode())), &list); err != nil {
+		return RunSummary{}, false, err
+	}
+	newest := r
+	for _, other := range list.Runs {
+		if other.ID > newest.ID && other.HeadRepository.FullName == r.HeadRepo {
+			newest = toRunSummary(other)
+		}
+	}
+	return newest, newest.ID != r.ID, nil
 }
 
 // Run returns one workflow run's status snapshot by id. `wait --run` polls it:
