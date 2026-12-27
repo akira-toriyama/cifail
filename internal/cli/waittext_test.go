@@ -2,6 +2,7 @@ package cli
 
 import (
 	"testing"
+	"time"
 
 	"github.com/akira-toriyama/cifail/internal/model"
 )
@@ -131,12 +132,16 @@ func TestVerdictText(t *testing.T) {
 				"next: not finished within this call; run the same command again to keep waiting\n",
 		},
 		{
-			name: "timed_out says the deadline passed",
-			v: model.Verdict{SHA: sha, Status: "in_progress", Conclusion: "timed_out", ElapsedS: 1804,
-				Runs: []model.RunOutcome{run("build", "queued", "")}},
-			want: "timed_out · 1 run · 1804s · 1c27b08\n" +
+			// The green run began long before the one that --timeout counts from.
+			name: "timed_out says what --timeout counts from, and the one that waits",
+			v: model.Verdict{SHA: sha, Status: "in_progress", Conclusion: "timed_out", ElapsedS: 90000, UnfinishedS: 605,
+				Runs: []model.RunOutcome{run("build", "queued", ""), run("nightly", "completed", "success")}},
+			want: "timed_out · 2 runs · 90000s · 1c27b08\n" +
 				"queued: build (push) https://github.com/o/r/actions/runs/build\n" +
-				"next: not finished within --timeout; raise --timeout to wait longer, or open the runs above\n",
+				"success: nightly\n" +
+				"next: --timeout 9m counts from the start of the earliest unfinished run, not from this call, " +
+				"and that run has been going for 10m5s; to keep waiting, run the same command with --timeout 1h11m " +
+				"(--max-block, now 30m, is how long one call waits)\n",
 		},
 		{
 			name: "no_runs carries the note",
@@ -148,7 +153,7 @@ func TestVerdictText(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := verdictText(tc.v); got != tc.want {
+			if got := verdictText(tc.v, 9*time.Minute, 30*time.Minute); got != tc.want {
 				t.Errorf("verdictText mismatch\n--- got ---\n%s--- want ---\n%s", got, tc.want)
 			}
 		})

@@ -86,6 +86,10 @@ type Verdict struct {
 	Runs       []RunOutcome `json:"runs"`
 	Budget     Budget       `json:"budget"`
 	Note       string       `json:"note,omitempty"`
+	// UnfinishedS is how long the earliest unfinished run has been going: what --timeout
+	// is held against. ElapsedS can be longer, because it counts finished runs too. It is
+	// not output.
+	UnfinishedS int `json:"-"`
 }
 
 // RunOutcome has Jobs only for a failing run.
