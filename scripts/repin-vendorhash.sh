@@ -4,41 +4,62 @@
 # owned, non-fork, non-archived repo whose ROOT carries a flake.nix and a go.sum
 # (the probe on its MANIFEST entry). Synced to: scripts/repin-vendorhash.sh
 #
-# Re-pin flake.nix's vendorHash to the go.sum in the tree, in one command.
+# Re-pin flake.nix's vendorHash to the modules this tree vendors, in one command.
 #
 # A `buildGoModule` flake pins the vendored modules with a fixed-output hash, and
 # that hash is nothing dependabot can write: every gomod bump changes go.sum and
 # leaves the pin stale, so `nix build` fails until a hand performs the ritual
 # (set vendorHash = pkgs.lib.fakeHash, `nix build`, paste the `got:` hash). The
 # hub's fleet-repin runs this on each dependabot gomod branch; a session that
-# changes go.mod/go.sum by hand runs it before pushing.
+# changes go.mod/go.sum by hand, adds the first import of a package or removes
+# the last one, runs it before pushing.
 #
-# The stamp. `# go.sum sha256: <sha256 of go.sum>` in flake.nix names the go.sum
-# that the pinned vendorHash was derived from and that a passing `nix build`
-# proved. Only this ritual writes it, and only after that build has passed: a
-# stamp written by hand proves nothing. Every re-pin refreshes it, or adds it
-# directly above the vendorHash line when flake.nix has none. `--check` compares
-# it to go.sum without nix, so CI can catch a go.sum that changed without a re-pin
-# (furrow's check-version-lockstep.sh compares the same line).
+# The stamps. Two comment lines in flake.nix name what the pinned vendorHash was
+# derived from and what a passing `nix build` proved:
+#   # go.sum sha256: <sha256 of go.sum>
+#   # vendor/modules.txt sha256: <sha256 of the modules.txt that nix vendored>
+# go.sum alone does not decide the hash. `go mod vendor` copies only the packages
+# that are imported, so the first import of a package whose module is already in
+# go.sum changes the vendored tree and leaves go.mod and go.sum as they were. For
+# that reason nix could not build furrow's v12 branch from b63debd to c26b327,
+# while its go.sum stamp matched. modules.txt lists each vendored module, version
+# and package, and is itself a file of the tree that vendorHash hashes. Go 1.26.5
+# and 1.27.5 write the same bytes for furrow.
+# Only this ritual writes the stamps, and only after that build has passed: a
+# stamp written by hand proves nothing. Every re-pin refreshes both where they
+# stand; a missing go.sum stamp goes directly above the vendorHash line, and a
+# missing modules.txt stamp directly below the go.sum stamp. `--check` compares
+# them without nix, so CI can catch a change that was not re-pinned. They are two
+# lines because furrow's check-version-lockstep.sh reads the go.sum line too.
+#
+# A flake.nix stamped before the modules.txt line existed has the go.sum line
+# alone. `--check` judges it by go.sum, and says what it cannot see; the default
+# re-pins it, which adds the line. The allowance keeps the CI of those repos
+# green when fleet-sync ships them this script. Once every one of them has the
+# line, a missing one is to become an error here.
 #
 # Contract:
-#   - `--check`: exit 0 when the stamp matches go.sum and flake.nix's one
-#     vendorHash line holds a pinned sha256, else 1 (no stamp, a stale stamp,
-#     not exactly one vendorHash line, a fakeHash left behind); it never calls
-#     nix and never writes;
-#   - the default: exit 0 and no write when `--check` would pass (`--force`
-#     re-derives the hash anyway);
+#   - `--check`: exit 0 when both stamps match the tree and flake.nix's one
+#     vendorHash line holds a pinned sha256, else 1 (no go.sum stamp, a stale
+#     stamp, not exactly one vendorHash line, a fakeHash left behind, or a
+#     modules.txt stamp and no `go` that could judge it); it never calls nix and
+#     never writes;
+#   - the default: exit 0 and no write when `--check` would pass and neither
+#     stamp is missing (`--force` re-derives the hash anyway);
 #   - exit 1 with flake.nix byte-identical when nix is absent, flake.nix carries
-#     no single vendorHash line, or `nix build` fails for any reason other than
-#     the expected fixed-output mismatch; a failed build's output is relayed,
+#     no single vendorHash line, `nix build` fails for any reason other than
+#     the expected fixed-output mismatch, or nix vendored other packages than
+#     `go mod vendor` does here; a failed build's output is relayed,
 #     and the line that decided it comes last (deciding, below). An interrupt
-#     (HUP, INT, TERM) before the stamp is written also puts flake.nix back,
+#     (HUP, INT, TERM) before the stamps are written also puts flake.nix back,
 #     and the script then dies of that signal, so a caller's loop stops too;
-#   - on success flake.nix carries the derived hash and the fresh stamp, and the
-#     stamp was written after the final `nix build` with that hash passed;
+#   - on success flake.nix carries the derived hash and the fresh stamps, and the
+#     stamps were written after the final `nix build` with that hash passed;
 #   - exit 2 on usage.
-# Writes only flake.nix. Needs `nix` with flakes (`--check` needs none), run from
-# anywhere inside the repo (it cd's to the repo root: scripts/..).
+# Writes only flake.nix. Needs `nix` with flakes, whose default package is the
+# buildGoModule one. `--check` needs `go` instead, and only for a modules.txt
+# stamp. Runs from anywhere inside the repo (it cd's to the repo root:
+# scripts/..).
 set -eu
 cd "$(dirname "$0")/.."
 # Bytes, not characters: BSD sed aborts on a byte that is not UTF-8 under a
@@ -56,14 +77,19 @@ esac
 [ -f flake.nix ] || { echo "✖ no flake.nix at the repo root — nothing to re-pin" >&2; exit 1; }
 [ -f go.sum ] || { echo "✖ no go.sum at the repo root — nothing to pin the vendorHash to" >&2; exit 1; }
 
-if command -v shasum >/dev/null 2>&1; then
-  gosum="$(shasum -a 256 go.sum | cut -d' ' -f1)"
-else
-  gosum="$(sha256sum go.sum | cut -d' ' -f1)"
-fi
-# A hasher that fails inside the pipeline above trips no `set -e`; what it
-# leaves must not become a stamp.
-printf '%s\n' "$gosum" | grep -qx '[0-9a-f]\{64\}' || { echo "✖ could not take go.sum's sha256 (shasum -a 256 / sha256sum)" >&2; exit 1; }
+# sha256 <file>: print the file's sha256. A hasher that fails inside the pipeline
+# trips no `set -e`; what it leaves must not become a stamp, so the function
+# fails, and `x="$(sha256 f)"` then ends the script.
+sha256() {
+  if command -v shasum >/dev/null 2>&1; then
+    sum="$(shasum -a 256 "$1" | cut -d' ' -f1)"
+  else
+    sum="$(sha256sum "$1" | cut -d' ' -f1)"
+  fi
+  printf '%s\n' "$sum" | grep -qx '[0-9a-f]\{64\}' || { echo "✖ could not take ${1##*/}'s sha256 (shasum -a 256 / sha256sum)" >&2; return 1; }
+  printf '%s\n' "$sum"
+}
+gosum="$(sha256 go.sum)"
 # Exactly one vendorHash line, whatever it currently holds (a pinned SRI hash,
 # or a fakeHash left behind by an interrupted hand ritual): --check and the
 # no-op judge that line, and the re-pin rewrites it.
@@ -73,17 +99,49 @@ if [ "$n" != 1 ]; then
   exit 1
 fi
 stamp="$(sed -n 's/^[[:space:]]*# go\.sum sha256: \([0-9a-f]\{64\}\).*/\1/p' flake.nix | head -1)"
+modstamp="$(sed -n 's|^[[:space:]]*# vendor/modules\.txt sha256: \([0-9a-f]\{64\}\).*|\1|p' flake.nix | head -1)"
 # A pin is a whole sha256 SRI: 43 base64 characters and one `=`.
 current="$(sed -n 's/^[[:space:]]*vendorHash = "\(sha256-[A-Za-z0-9+\/]\{43\}=\)";.*/\1/p' flake.nix | head -1)"
 # lib.fakeHash's own value, pasted as a literal, pins nothing either.
 [ "$current" != "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ] || current=""
 
-fresh=false
-[ -n "$stamp" ] && [ "$stamp" = "$gosum" ] && [ -n "$current" ] && fresh=true
+# From the first write to flake.nix until the stamps are in it, every exit puts
+# it back, an interrupt included.
+work="$(mktemp -d "${TMPDIR:-/tmp}/repin-vendorhash.XXXXXX")"
+orig="$work/flake.nix"
+dirty=false
+restore() { cp "$orig" flake.nix; }
+finish() { [ "$dirty" = false ] || restore; rm -rf "$work"; }
+trap finish EXIT
+# A signal restores, then kills the script with that same signal: an `exit`
+# here would tell a caller's loop that the run ended on its own.
+trap 'finish; trap - EXIT HUP; kill -HUP $$' HUP
+trap 'finish; trap - EXIT INT; kill -INT $$' INT
+trap 'finish; trap - EXIT TERM; kill -TERM $$' TERM
 
-if [ "$fresh" = true ] && [ "$mode" != force ]; then
-  printf 'ok — flake.nix vendorHash stamp already matches go.sum (%s)\n' "$current"
-  exit 0
+# The sha256 of the modules.txt that `go mod vendor` writes for this tree, or
+# nothing when go is absent or fails (its words are in $work/go.log). GOWORK=off:
+# go refuses to vendor below a go.work, which nix never sees when it lies above
+# the repo. Without a package to vendor, go writes no modules.txt; the empty file
+# in its place matches no stamp.
+modules=""
+if [ "$mode" != check ] || { [ -n "$modstamp" ] && [ "$stamp" = "$gosum" ] && [ -n "$current" ]; }; then
+  if GOWORK=off go mod vendor -o "$work/vendor" >"$work/go.log" 2>&1; then
+    [ -f "$work/vendor/modules.txt" ] || { mkdir -p "$work/vendor"; : > "$work/vendor/modules.txt"; }
+    modules="$(sha256 "$work/vendor/modules.txt")"
+  fi
+fi
+
+if [ "$mode" != force ] && [ "$stamp" = "$gosum" ] && [ -n "$current" ]; then
+  if [ -n "$modstamp" ] && [ "$modstamp" = "$modules" ]; then
+    printf 'ok — flake.nix vendorHash stamps already match go.sum and vendor/modules.txt (%s)\n' "$current"
+    exit 0
+  fi
+  if [ -z "$modstamp" ] && [ "$mode" = check ]; then
+    printf 'ok — flake.nix vendorHash stamp already matches go.sum (%s)\n' "$current"
+    echo "  no '# vendor/modules.txt sha256:' stamp, so the first import of a package from a module already in go.sum goes unseen; to add it: sh scripts/repin-vendorhash.sh (needs nix)"
+    exit 0
+  fi
 fi
 
 if [ "$mode" = check ]; then
@@ -92,10 +150,22 @@ if [ "$mode" = check ]; then
   elif [ "$stamp" != "$gosum" ]; then
     echo "✖ go.sum changed but flake.nix's vendorHash was not re-pinned:" >&2
     printf '  stamped go.sum sha256: %s\n  actual  go.sum sha256: %s\n' "$stamp" "$gosum" >&2
-  else
+  elif [ -z "$current" ]; then
     echo "✖ flake.nix's vendorHash holds no pinned sha256 (a fakeHash left behind?)" >&2
+  elif [ -n "$modules" ]; then
+    echo "✖ the imports or go.mod changed what 'go mod vendor' writes, but flake.nix's vendorHash was not re-pinned:" >&2
+    printf '  stamped vendor/modules.txt sha256: %s\n  actual  vendor/modules.txt sha256: %s\n' "$modstamp" "$modules" >&2
+  elif ! command -v go >/dev/null 2>&1; then
+    echo "✖ go is not on PATH — the '# vendor/modules.txt sha256:' stamp in flake.nix can only be judged by 'go mod vendor'" >&2
+    echo "  put the go that go.mod names on PATH, then: sh scripts/repin-vendorhash.sh --check" >&2
+    exit 1
+  else
+    cat "$work/go.log" >&2
+    echo "✖ 'go mod vendor' failed, so the '# vendor/modules.txt sha256:' stamp in flake.nix went unjudged" >&2
+    echo "  fix what go names above, then: sh scripts/repin-vendorhash.sh --check" >&2
+    exit 1
   fi
-  echo "  re-pin, which also writes the stamp: sh scripts/repin-vendorhash.sh (needs nix)" >&2
+  echo "  re-pin, which also writes the stamps: sh scripts/repin-vendorhash.sh (needs nix)" >&2
   exit 1
 fi
 
@@ -103,20 +173,6 @@ if ! command -v nix >/dev/null 2>&1; then
   echo "✖ nix is not on PATH — the vendorHash can only be derived by nix" >&2
   exit 1
 fi
-
-# From here flake.nix may differ from $orig, and every exit puts it back —
-# an interrupt included — except the one after the stamp is written.
-orig="$(mktemp "${TMPDIR:-/tmp}/repin-vendorhash.XXXXXX")"
-cp flake.nix "$orig"
-kept=false
-restore() { cp "$orig" flake.nix; }
-finish() { [ "$kept" = true ] || restore; rm -f "$orig"; }
-trap finish EXIT
-# A signal restores, then kills the script with that same signal: an `exit`
-# here would tell a caller's loop that the run ended on its own.
-trap 'finish; trap - EXIT HUP; kill -HUP $$' HUP
-trap 'finish; trap - EXIT INT; kill -INT $$' INT
-trap 'finish; trap - EXIT TERM; kill -TERM $$' TERM
 
 # deciding <nix output>: print, last, the one line that says why the build
 # failed. fleet-repin keeps only the last lines of this script's output, and
@@ -142,6 +198,8 @@ deciding() {
   [ -z "$why" ] || printf '  nix error: %s\n' "$why" >&2
 }
 
+cp flake.nix "$orig"
+dirty=true
 sed 's/^\([[:space:]]*\)vendorHash = [^;]*;/\1vendorHash = pkgs.lib.fakeHash;/' "$orig" > flake.nix
 
 # The probe build is EXPECTED to fail: a fixed-output derivation built against
@@ -162,34 +220,55 @@ if [ -z "$got" ]; then
   exit 1
 fi
 
-# The pin alone first: the stamp says a build passed, so it waits for one. A
+# The pin alone first: the stamps say a build passed, so they wait for one. A
 # kill no trap can catch, during this build, leaves the new pin under the old
-# stamp or none, which --check rejects unless that stamp already matched go.sum
-# (a forced re-pin). One during the probe leaves the fakeHash, which it rejects.
+# stamps or none, which --check rejects unless it passed before the run (a forced
+# re-pin, or one that adds the modules.txt stamp). One during the probe leaves the
+# fakeHash, which it rejects.
 sed "s|^\([[:space:]]*\)vendorHash = [^;]*;|\1vendorHash = \"$got\";|" "$orig" > flake.nix
-if ! out="$(nix build .# --no-link 2>&1)"; then
+# goModules is buildGoModule's own vendor tree, the one that $got hashes, and the
+# last path printed.
+if ! paths="$(nix build .# .#default.goModules --no-link --print-out-paths 2>"$work/nix.log")"; then
   restore
+  out="$(cat "$work/nix.log")"
   printf '%s\n\n' "$out" >&2
   echo "✖ the verifying nix build failed — flake.nix left untouched" >&2
   deciding "$out"
   exit 1
 fi
+vendored="$(printf '%s\n' "$paths" | tail -n 1)/modules.txt"
+if [ ! -f "$vendored" ]; then
+  restore
+  echo "✖ nix vendored no modules.txt ($vendored) — flake.nix left untouched" >&2
+  echo "  the stamp needs a default package from buildGoModule without proxyVendor" >&2
+  exit 1
+fi
+vendored="$(sha256 "$vendored")"
+# nix builds the files that git tracks, go reads every file. A pin derived
+# without a new file's imports is stale the moment that file is committed.
+if [ -n "$modules" ] && [ "$modules" != "$vendored" ]; then
+  restore
+  echo "✖ nix vendored other packages than 'go mod vendor' does here — flake.nix left untouched" >&2
+  echo "  nix sees only the files git tracks: git add the new Go files, then run this again" >&2
+  exit 1
+fi
 
-# A flake without a stamp gets one directly above its vendorHash line, at that
-# line's indent.
+below=""
+[ -n "$modstamp" ] || below="\\
+\\1# vendor/modules.txt sha256: $vendored"
 if [ -n "$stamp" ]; then
   sed -e "s|^\([[:space:]]*\)vendorHash = [^;]*;|\1vendorHash = \"$got\";|" \
-      -e "s/^\([[:space:]]*# go\.sum sha256: \)[0-9a-f]\{64\}/\1$gosum/" "$orig" > flake.nix
-  stamped="go.sum stamp refreshed"
+      -e "s|^\([[:space:]]*# vendor/modules\.txt sha256: \)[0-9a-f]\{64\}|\1$vendored|" \
+      -e "s|^\([[:space:]]*\)# go\.sum sha256: [0-9a-f]\{64\}\(.*\)|\1# go.sum sha256: $gosum\2$below|" "$orig" > flake.nix
 else
-  sed "s|^\([[:space:]]*\)vendorHash = [^;]*;|\1# go.sum sha256: $gosum\\
+  sed -e "s|^\([[:space:]]*# vendor/modules\.txt sha256: \)[0-9a-f]\{64\}|\1$vendored|" \
+      -e "s|^\([[:space:]]*\)vendorHash = [^;]*;|\1# go.sum sha256: $gosum$below\\
 \1vendorHash = \"$got\";|" "$orig" > flake.nix
-  stamped="go.sum stamp added"
 fi
-kept=true
+dirty=false
 
 if [ "$got" = "$current" ]; then
-  printf 're-pinned — vendorHash unchanged (%s); %s\n' "$got" "$stamped"
+  printf 're-pinned — vendorHash unchanged (%s); stamps written\n' "$got"
 else
-  printf 're-pinned — vendorHash %s -> %s; %s\n' "${current:-<none>}" "$got" "$stamped"
+  printf 're-pinned — vendorHash %s -> %s; stamps written\n' "${current:-<none>}" "$got"
 fi
