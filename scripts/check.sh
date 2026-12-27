@@ -18,6 +18,10 @@ echo "→ go mod tidy -diff && go mod verify"
 go mod tidy -diff
 go mod verify
 
+# Needs no nix: only the re-pin itself does.
+echo "→ vendorHash stamps (flake.nix re-pinned for this go.sum and these imports)"
+sh scripts/repin-vendorhash.sh --check
+
 echo "→ go build"
 go build ./...
 
