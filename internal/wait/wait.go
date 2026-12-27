@@ -244,7 +244,8 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 // The only error is that of ctx.
 func (st *state) pending(ctx context.Context, p Poller, conclusion string, clk Clock, pollErr error) (model.Verdict, error) {
 	v := model.Verdict{SHA: st.sha, Status: "in_progress", Conclusion: conclusion,
-		ElapsedS: elapsedS(clk, earliestStart(st.runs)), Runs: summaries(st.runs)}
+		ElapsedS: elapsedS(clk, earliestStart(st.runs)), Runs: summaries(st.runs),
+		UnfinishedS: elapsedS(clk, earliestIncompleteStart(st.runs))}
 	notes := listNotes(st.runs, st.replaced)
 	limit, limited := errors.AsType[*core.RateLimitError](pollErr)
 	switch {

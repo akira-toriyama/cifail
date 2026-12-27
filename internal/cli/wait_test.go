@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -773,6 +774,39 @@ func TestWaitThatEndsPendingNamesTheUnfinishedJobs(t *testing.T) {
 			}
 			if got := f.calls[jobsPath]; got != 1 {
 				t.Errorf("asked for the jobs %d times, want 1", got)
+			}
+		})
+	}
+}
+
+// Callers took --timeout for the length of the call: 38 of 158 calls with --timeout 10m or
+// less ended within 30 seconds, and some were run again as they were (2026-12-24 to 27,
+// counted for projects task t-s7z8). The command that the last line gives has to wait.
+func TestTheTimeoutThatATimedOutWaitGivesWaits(t *testing.T) {
+	const runs = `{"id":7,"name":"ci","status":"in_progress","conclusion":"","head_sha":"1c27b08e9d","run_started_at":%q}`
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		timeout []string
+	}{
+		{"the run is older than the --timeout given", 12 * time.Minute, []string{"--timeout", "9m"}},
+		{"the run is older than the default --timeout", 26 * time.Hour, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withStartupGrace(t, 0)
+			started := time.Now().Add(-tc.age).UTC().Format(time.RFC3339)
+			f := &fakeGitHub{answers: map[string][]answer{
+				runPath: {{200, fmt.Sprintf(runs, started)}}, jobsPath: {jobsAre()},
+			}}
+			args := []string{"wait", "-R", "o/r", "--run", "7", "--interval", "1ms", "--max-block", "20ms"}
+			stdout, err := runCifail(t, f, append(args, tc.timeout...)...)
+			given := regexp.MustCompile(`run the same command with (--timeout) (\S+) `).FindStringSubmatch(stdout)
+			if core.ExitCode(err) != int(core.CodeNotConcluded) || !strings.HasPrefix(stdout, "timed_out · ") || given == nil {
+				t.Fatalf("err = %v, stdout = %q, want timed_out and the --timeout to give", err, stdout)
+			}
+			stdout, err = runCifail(t, f, append(args, given[1:]...)...)
+			if core.ExitCode(err) != int(core.CodeNotConcluded) || !strings.HasPrefix(stdout, "pending · ") {
+				t.Errorf("with %v: err = %v, stdout = %q, want pending: the call waits its --max-block", given[1:], err, stdout)
 			}
 		})
 	}

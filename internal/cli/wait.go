@@ -185,7 +185,7 @@ func runWait(cmd *cobra.Command, args []string) error {
 	case waitJSON:
 		printPretty(v)
 	default:
-		fmt.Fprint(out, verdictText(v))
+		fmt.Fprint(out, verdictText(v, waitTimeout, waitMaxBlock))
 	}
 	if code := wait.ExitCode(v); code != core.CodeOK {
 		return &core.Error{Code: code, Silent: true}

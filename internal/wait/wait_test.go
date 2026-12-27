@@ -376,6 +376,15 @@ func TestTimeoutMeasuredFromIncompleteRun(t *testing.T) {
 	if v.Conclusion != "success" {
 		t.Fatalf("must not time out on the old completed leg; got %+v", v)
 	}
+
+	p = &fakePoller{polls: [][]RunState{{oldDone, later}}}
+	v, err = Run(context.Background(), p, newClock(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Conclusion != "timed_out" || v.UnfinishedS != 300 || v.ElapsedS != 2700 {
+		t.Errorf("got %+v, want timed_out with the run that is going 300s old, 2700s after the first run began", v)
+	}
 }
 
 func TestQueuedRunDoesNotFalseTimeout(t *testing.T) {

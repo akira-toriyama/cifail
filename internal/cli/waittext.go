@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/akira-toriyama/cifail/internal/model"
+	"github.com/akira-toriyama/cifail/internal/wait"
 )
 
 // verdictText renders a wait verdict as the text `cifail wait` prints by
@@ -19,8 +21,9 @@ import (
 //	a line   per remaining conclusion, naming its runs ("success: ci, lint")
 //	a line   saying what to do next when the verdict is not terminal
 //
-// Runs are grouped so a green verdict of any size stays two lines.
-func verdictText(v model.Verdict) string {
+// Runs are grouped so a green verdict of any size stays two lines. timeout and maxBlock
+// are the --timeout and the --max-block of the call that ended with v.
+func verdictText(v model.Verdict, timeout, maxBlock time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s · %s · %ds · %s\n", v.Conclusion, countRuns(len(v.Runs)), v.ElapsedS, shortSHA(v.SHA))
 
@@ -52,9 +55,32 @@ func verdictText(v model.Verdict) string {
 	case "pending":
 		b.WriteString("next: not finished within this call; run the same command again to keep waiting\n")
 	case "timed_out":
-		b.WriteString("next: not finished within --timeout; raise --timeout to wait longer, or open the runs above\n")
+		going := time.Duration(v.UnfinishedS) * time.Second
+		fmt.Fprintf(&b, "next: --timeout %s counts from the start of the earliest unfinished run, not from this call, "+
+			"and that run has been going for %s; to keep waiting, run the same command with --timeout %s "+
+			"(--max-block, now %s, is how long one call waits)\n",
+			shortDuration(timeout), shortDuration(going), shortDuration(timeoutThatWaits(going, maxBlock)), shortDuration(maxBlock))
 	}
 	return b.String()
+}
+
+// timeoutThatWaits is a --timeout for a run that has been going for so long. It lets the
+// next call wait its whole maxBlock, and leaves the default deadline for the calls after
+// it. No flag is not enough: a run can be older than the default already.
+func timeoutThatWaits(going, maxBlock time.Duration) time.Duration {
+	return (going + maxBlock + wait.DefaultTimeout + time.Minute - 1).Truncate(time.Minute)
+}
+
+// shortDuration writes 9m and 1h where Duration.String writes 9m0s and 1h0m0s.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // runNeedsDetail reports whether a run gets its own block: it has not finished,
