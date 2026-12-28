@@ -32,7 +32,8 @@ internal/current      → PURE rule for which runs of one commit count (a newer 
 internal/extract      → PURE budget algorithm + severity ladder (no IO)
 internal/model        → JSON output shapes (dependency-free)
 internal/core         → exit-code contract + structured Error
-internal/version      → build version/commit/date (ldflags-injected)
+internal/version      → build version/commit/date (ldflags-injected, else what Go embedded
+                        in the binary: the module version or the VCS stamps)
 ```
 
 - `internal/extract`、`internal/current`、`internal/model` は純粋で、依存を持たない。予算のロジックをネットワーク
