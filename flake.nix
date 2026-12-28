@@ -16,8 +16,8 @@
       let
         pkgs = import nixpkgs { inherit system; };
         # Source/nix builds report a "dev" version identified by the commit;
-        # tagged releases carry their real version via goreleaser (see
-        # .goreleaser.yaml). Deriving the commit here avoids a hardcoded, stale
+        # tagged releases carry their real version via GoReleaser (see
+        # release.yml). Deriving the commit here avoids a hardcoded, stale
         # version string.
         version = "dev";
         rev = self.shortRev or self.dirtyShortRev or "unknown";
