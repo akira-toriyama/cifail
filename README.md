@@ -54,8 +54,10 @@ go install github.com/akira-toriyama/cifail/cmd/cifail@latest
 nix run github:akira-toriyama/cifail -- --help
 ```
 
-See the [Releases](https://github.com/akira-toriyama/cifail/releases) page for
-published versions.
+Each [release](https://github.com/akira-toriyama/cifail/releases) has archives for
+Linux and macOS (amd64 and arm64) and `checksums.txt`. To check that an archive
+was built by a workflow of this repository, run
+`gh attestation verify <archive> --repo akira-toriyama/cifail`.
 
 ## Quickstart
 

@@ -1,0 +1,31 @@
+name: update-tap
+
+# Publishing a release starts this: the hub's reusable workflow checks the
+# release's files and writes its cifail.rb to Casks/cifail.rb in
+# akira-toriyama/homebrew-tap. When a run fails, the error says what to do, and
+# https://github.com/akira-toriyama/.github/blob/main/docs/go-release.md says more
+# ("When update-tap.yml fails").
+#
+# The secret is the private half of the tap's write deploy key. fleet-sync gives
+# it to a repository whose file of this name holds the secret's name, so keep both.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to bump (e.g. v1.4.0). Empty → latest published."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    uses: akira-toriyama/.github/.github/workflows/update-tap.yml@v2
+    with:
+      cask: cifail
+      tag: ${{ github.event.inputs.tag || '' }}
+    secrets:
+      HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}

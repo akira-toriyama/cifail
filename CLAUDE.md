@@ -32,7 +32,8 @@ internal/current      → PURE rule for which runs of one commit count (a newer 
 internal/extract      → PURE budget algorithm + severity ladder (no IO)
 internal/model        → JSON output shapes (dependency-free)
 internal/core         → exit-code contract + structured Error
-internal/version      → build version/commit/date (ldflags-injected)
+internal/version      → build version/commit/date (ldflags-injected, else what Go embedded
+                        in the binary: the module version or the VCS stamps)
 ```
 
 - `internal/extract`、`internal/current`、`internal/model` は純粋で、依存を持たない。予算のロジックをネットワーク
@@ -203,7 +204,10 @@ verdict ごとの exit code が無いことも、internal/delta に ExitCode fun
 
 ## release
 
-tag で動く。次の tag を `glyph bump --since-tag` で計算し、`vX.Y.Z` を push する。すると `release.yml` が、
-`glyph notes` で notes を作り、GoReleaser を実行し（binary、checksum、`akira-toriyama/homebrew-tap` への Homebrew
-cask）、build provenance attestation を付ける。version/commit/date は ldflags で刻む。source/nix の build は `dev` + commit を報告する
-（release の文字列を hardcode することは決してしない）。
+release は、`main` への push のたびに `release.yml` が作り直す draft を公開すること。tag は、公開のときに GitHub が作る。
+**tag を手で push しない。** push しても何も動かず、glyph が次の版を数え始める所だけがずれる。人間が承認するまで
+公開しない。確かめ方と公開の手順の正本は、hub の
+[docs/go-release.md](https://github.com/akira-toriyama/.github/blob/main/docs/go-release.md)。
+
+release の build は、version/commit/date を ldflags で刻む。checkout と nix の build は `dev` + commit を、`go install` の
+build は module の版を報告する（release の文字列を hardcode することは決してしない）。

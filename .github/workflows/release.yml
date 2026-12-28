@@ -1,105 +1,67 @@
 name: release
 
-# Tag-driven release: pushing a vX.Y.Z tag renders the body with glyph's
-# release-notes action, then runs GoReleaser (binaries, checksums, Homebrew cask)
-# and attaches build-provenance attestations.
-# Deliberately NOT on every main push — that would run GoReleaser with no tag.
-# Dispatch workflow_dispatch on a tag ref only: the notes action takes the ref
-# as the tag being released, and a branch name fails it (exit 2).
+# The rolling draft of the next release. A push to main makes glyph walk the
+# commits since the last v* tag, compute the next version from their sigils, and
+# write one DRAFT release: its title, its notes and the footer below. glyph builds
+# nothing. The job after it builds cifail at that version and attaches the files to
+# the draft. What it builds and checks, and how to publish the draft:
+# https://github.com/akira-toriyama/.github/blob/main/docs/go-release.md
+#
+# Publishing the draft is the release. GitHub then tags the commit, and
+# update-tap.yml takes the cask to the Homebrew tap.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview only (compute the version, build and check, write nothing to GitHub)"
+        type: boolean
+        default: false
 
-# Least privilege by default: only the release job elevates to write scopes, so
-# the CI gate job (and the workflow default) stay read-only.
-permissions:
-  contents: read
-
-# Serialize releases with a CONSTANT group (NOT keyed on the tag ref, which would
-# let two different tags run at once): overlapping runs — a tag plus a manual
-# workflow_dispatch — queue instead of racing the homebrew-tap push. An in-flight
-# publish is never cancelled mid-commit.
+# One run at a time, and none canceled: a run finishes its draft and its files
+# before the next one moves the draft.
 concurrency:
   group: release
   cancel-in-progress: false
 
+# Each job states its own permissions.
+permissions: {}
+
 jobs:
-  # Gate the release on the shared Go CI (build / vet / race-test / lint) run
-  # against the tagged commit, so a tag that isn't on a green main can't ship.
-  # The reusable declares its own contents:read.
-  ci:
-    uses: akira-toriyama/.github/.github/workflows/go-ci.yml@v2
-    with:
-      go-version-file: go.mod
-
   release:
-    needs: ci
-    # Write scopes scoped to THIS job (zizmor: no workflow-level write grant).
     permissions:
-      contents: write      # create the GitHub release
-      id-token: write      # keyless signing for provenance attestation
-      attestations: write  # write the attestation
+      contents: write # the draft
+      pull-requests: read # glyph reads the commits of each merged pull request
+    uses: akira-toriyama/glyph/.github/workflows/release.yml@v8.1.2
+    with:
+      dry-run: ${{ github.event.inputs.dry_run == 'true' }}
+      # glyph puts one `---` before this text. The text names no version: it is
+      # written before glyph has computed one.
+      install-notes: |
+        ## Install
+
+        ```sh
+        brew install akira-toriyama/tap/cifail
+        ```
+
+        Or take the archive for your system from the assets below: Linux or macOS, amd64 or arm64. To check that a workflow of this repository built it:
+
+        ```sh
+        gh attestation verify <archive> --repo akira-toriyama/cifail
+        ```
+
+  assets:
+    needs: release
+    if: needs.release.outputs.next != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    permissions:
+      contents: write # the files of the draft
+      id-token: write # the signature of the attestation
+      attestations: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: akira-toriyama/.github/actions/go-release@v2
         with:
-          fetch-depth: 0
-          # glyph and GoReleaser only READ local git; every write (release,
-          # cask push) goes through API tokens passed as env, never git — drop
-          # the persisted checkout token (zizmor artipacked). t-yaxa
-          persist-credentials: false
-
-      # No job-level `env: GOTOOLCHAIN: local` — see build.yml. It would make
-      # setup-go skip go.mod's `toolchain` line and ship release binaries built
-      # with the bare floor. setup-go pins GOTOOLCHAIN=local itself.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: 'go.mod'
-          # Release binaries must not be built from a shared, poisonable module
-          # cache (zizmor cache-poisoning); PR-time caching stays in build.yml.
-          # t-yaxa
-          cache: false
-
-      # The pin is a CONCRETE glyph release tag — the action verifies the
-      # binary against that release's checksums + build provenance. Keep this
-      # ref, `version:` and the release-notes action's ref below in lockstep
-      # when bumping: that action runs the binary installed here.
-      - name: install glyph
-        uses: akira-toriyama/glyph/.github/actions/install@v8.1.2
-        with:
-          version: v8.1.2
-          token: ${{ github.token }}
-
-      # The tag-time notes rule is the action's (its header), not this file's:
-      # glyph resolves the walk base itself (`--since-tag=below:<tag>`), and
-      # every tag, rc or full, walks from the last full release below it — a
-      # hand-rolled `git describe HEAD^` takes an rc as the base. Exits 1
-      # (nothing release-worthy) and 3 (the walk reaches a commit glyph refuses —
-      # the wedge-escape tag's own walk always does) publish a placeholder body
-      # that says why, so the pushed tag never ends up without assets; every
-      # other exit fails the job. The walk reads tags and history: keep
-      # checkout's fetch-depth: 0.
-      - name: release notes (glyph)
-        id: notes
-        uses: akira-toriyama/glyph/.github/actions/release-notes@v8.1.2
-        with:
-          token: ${{ github.token }}
-
-      - name: GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          # Pin the GoReleaser TOOL to the v2 line (never `latest`).
-          version: "~> 2"
-          args: release --clean --release-notes ${{ steps.notes.outputs.file }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Private half of homebrew-tap's write deploy key (fleet-sync fans it
-          # out); GoReleaser pushes the cask over SSH with it. t-6bhz
-          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-
-      - name: attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: 'dist/*.tar.gz, dist/checksums.txt'
+          tag: ${{ needs.release.outputs.next }}
+          dry-run: ${{ github.event.inputs.dry_run == 'true' }}
