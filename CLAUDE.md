@@ -219,8 +219,8 @@ verdict ごとの exit code が無いことも、internal/delta に ExitCode fun
 ## release
 
 release は、`main` への push のたびに `release.yml` が作り直す draft を公開すること。tag は、公開のときに GitHub が作る。
-**tag を手で push しない。** push しても何も動かず、glyph が次の版を数え始める所だけがずれる。人間が承認するまで
-公開しない。確かめ方と公開の手順の正本は、hub の
+**tag を手で push しない。** push しても何も動かず、glyph が次の版を数え始める所だけがずれる。確かめ方と
+公開の手順の正本は、hub の
 [docs/go-release.md](https://github.com/akira-toriyama/.github/blob/main/docs/go-release.md)。
 
 release の build は、version/commit/date を ldflags で刻む。checkout と nix の build は `dev` + commit を、`go install` の
