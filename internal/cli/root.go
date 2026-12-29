@@ -102,7 +102,9 @@ func newRootCmd() *cobra.Command {
 			"than completed and an empty conclusion. Its note says that it goes on, names\n" +
 			"the `cifail wait` command for it, and counts the jobs that have not finished\n" +
 			"among those GitHub lists so far. It also gives GitHub's reason for each\n" +
-			"cancelled job, whether or not a job has failed.\n\n" +
+			"cancelled job, whether or not a job has failed. When a job failed because\n" +
+			"GitHub Actions had used up its API rate limit, the note names the job, the time\n" +
+			"by which the limit resets, and the `gh run rerun` command to run after that.\n\n" +
 			"Exit codes: 0 a red run was found, or a failed or cancelled job of a run that\n" +
 			"has not finished, and its log or the cause printed · 1 no red run for the\n" +
 			"target, or the run has not finished and no job of it has failed or was\n" +

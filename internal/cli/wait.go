@@ -91,7 +91,10 @@ func newWaitCmd() *cobra.Command {
 			"when more than " + strconv.Itoa(wait.MaxFailedPolls) + " polls in a row fail that way.\n\n" +
 			"A failed run whose log cannot be fetched, such as an expired one, is still\n" +
 			"red: exit 1, with its failed jobs and steps and their annotations, and a note\n" +
-			"that says why there are no excerpts.",
+			"that says why there are no excerpts.\n\n" +
+			"When a job failed because GitHub Actions had used up its API rate limit, the\n" +
+			"note names the job, the time by which the limit resets, and the `gh run rerun`\n" +
+			"command to run after that.",
 		Example: "  # push, then block until CI concludes\n" +
 			"  git push && cifail wait\n\n" +
 			"  # a pull request by number, from any directory\n" +

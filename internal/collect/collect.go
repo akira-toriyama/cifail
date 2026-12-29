@@ -184,6 +184,7 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 	// gets the first claim on it.
 	var inputs []extract.StepInput
 	var jobOf []int
+	var limited limitedJobs
 
 	jobs := make([]model.Job, len(failedJobs))
 	for ji, fj := range failedJobs {
@@ -201,10 +202,15 @@ func collectFrom(ctx context.Context, c ghAPI, t gh.Target, cfg extract.Config, 
 				}
 			}
 		}
+		limited.add(fj.Name, steps)
 		for _, in := range steps {
 			inputs = append(inputs, in)
 			jobOf = append(jobOf, ji)
 		}
+	}
+
+	if note := limited.note(run.ID); note != "" {
+		notes = append(notes, note)
 	}
 
 	// A gate job, which fails because another job was cancelled, can be the only failed

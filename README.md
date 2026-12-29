@@ -162,6 +162,27 @@ How cifail gets there:
    the head and tail are anchored, and the budget is spent error-first and
    biased toward the end of the log — where the failure usually surfaces.
 
+A job can fail because GitHub Actions has used up its API rate limit, which all
+workflows of a repository share. The `note` names such a job, the time by which
+the limit resets, and the command to run after that. `cifail wait` has the same
+text in its `note:` line:
+
+```console
+$ cifail --run 52061859119 -R akira-toriyama/dotfiles | jq -r .note
+job "lint / lint" failed on GitHub's API rate limit for GitHub Actions, not on the content of the commit; the limit resets by 2026-12-27T06:26:43Z, and then `gh run rerun 52061859119 --failed` runs the failed jobs again
+```
+
+The time is one hour after GitHub refused the request, the length of
+[GitHub's quota window](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
+The limit can reset earlier, and other workflows can use it up again.
+
+The message `API rate limit exceeded for installation` in a log is not enough for
+this `note`: the step must also have ended on it. This was measured on 133 failed
+steps of akira-toriyama/dotfiles from 2026-12-27, a day on which that limit was
+used up. The message was in the logs of 112. The `note` counts 104 of them. The
+other 8 are steps of `review-gate`, which wrote an error of its own after the
+message.
+
 For a run that has not finished, GitHub answers 404 for the log archive, so
 cifail downloads the log of each failed job by job id. The `note` of such a run
 counts the unfinished jobs among those GitHub lists, and more can be left:
