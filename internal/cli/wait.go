@@ -39,9 +39,10 @@ func newWaitCmd() *cobra.Command {
 		Long: "wait resolves the workflow runs of a commit (HEAD by default), blocks until\n" +
 			"they finish, and prints a worst-of verdict — embedding each failing step's\n" +
 			"budgeted excerpts when red. Exit: 0 green or no runs for the commit, 1 red\n" +
-			"(a run failed or was cancelled), 124 not-concluded (the conclusion says\n" +
-			"pending=re-run or timed_out), 2 usage, 3 API/IO. The verdict goes to stdout\n" +
-			"on 0, 1 and 124; on 2 and 3 the error object goes to stderr.\n\n" +
+			"(a run failed or was cancelled, or with --pr a required check never came),\n" +
+			"124 not-concluded (the conclusion says pending=re-run or timed_out), 2 usage,\n" +
+			"3 API/IO. The verdict goes to stdout on 0, 1 and 124; on 2 and 3 the error\n" +
+			"object goes to stderr.\n\n" +
 			"Of the runs that one event started of one workflow on the commit, only the\n" +
 			"newest counts, as when GitHub decides a merge. An older one, such as the run\n" +
 			"from before a label was added or the title was edited, is not waited for and\n" +
@@ -60,6 +61,14 @@ func newWaitCmd() *cobra.Command {
 			"--sha <ref> (a full or short sha, a branch or a tag) or --run <id> (that one\n" +
 			"run only: a workflow_dispatch run, a rerun, a release run). With --repo none\n" +
 			"of the three needs a checkout.\n\n" +
+			"With --pr, wait also asks which checks the base branch requires, once the runs\n" +
+			"alone would give exit 0. A workflow that never started, for example because\n" +
+			"the commit message has [skip ci] in it, leaves no run that could be red. When\n" +
+			"nothing has reported a required check 1m later, and no other check is\n" +
+			"unfinished, wait prints conclusion=missing_checks and exits 1. The note names\n" +
+			"the checks, and so does missing_checks in the JSON.\n" +
+			"Nothing changes for a pull request that is closed or merged, for a base branch\n" +
+			"that requires no check, and when the token may not read what is required.\n\n" +
 			"--follow is for a branch whose next push cancels the runs of the commit before\n" +
 			"it (cancel-in-progress). In the place of a cancelled run, wait then takes the\n" +
 			"newest run that the same workflow, event and branch have had since, and waits\n" +
@@ -191,7 +200,7 @@ func runWait(cmd *cobra.Command, args []string) error {
 	cfg.BudgetBytes = waitBudget
 	cfg.Context = waitContext
 
-	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun}, realClock{}, wait.Options{
+	v, err := wait.Run(ctx, &waitPoller{c: client, cfg: cfg, dir: dir, runID: waitRun, pr: waitPR}, realClock{}, wait.Options{
 		Timeout: waitTimeout, Interval: waitInterval,
 		MaxBlock: waitMaxBlock, StartupGrace: startupGrace, Follow: waitFollow,
 	})
@@ -273,6 +282,7 @@ type waitPoller struct {
 	dir   string
 	sha   string
 	runID int64
+	pr    int // the pull request that sha is the head of, or 0
 	// last is what the last Runs returned, by run id.
 	last map[int64]gh.RunSummary
 }
@@ -325,6 +335,16 @@ func (p *waitPoller) Suites(ctx context.Context) ([]wait.Suite, error) {
 		out[i] = wait.Suite{ID: s.ID, Status: s.Status, Conclusion: s.Conclusion, CreatedAt: s.CreatedAt, HTMLURL: s.HTMLURL}
 	}
 	return out, nil
+}
+
+// MissingChecks says nothing for any target but --pr: only a pull request has a base
+// branch to ask.
+func (p *waitPoller) MissingChecks(ctx context.Context) (wait.MissingChecks, error) {
+	if p.pr == 0 {
+		return wait.MissingChecks{}, nil
+	}
+	m, err := p.c.MissingChecks(ctx, p.pr, p.sha)
+	return wait.MissingChecks(m), err
 }
 
 func (p *waitPoller) runs(ctx context.Context) ([]gh.RunSummary, error) {

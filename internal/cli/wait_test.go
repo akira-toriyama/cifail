@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -946,6 +947,50 @@ func TestACancelledRunOfAPullRequestNamesTheNextCommand(t *testing.T) {
 	stdout, err := runCifail(t, f, "wait", "-R", "o/r", "--pr", "9", "--interval", "1ms")
 	if code := core.ExitCode(err); code != 1 || stdout != want {
 		t.Errorf("exit = %d (%v), want 1; stdout:\n%s\nwant:\n%s", code, err, stdout, want)
+	}
+}
+
+// The whole command on a pull request whose commit message kept its workflows from
+// starting (glyph pull request 457, 2026-12-29): CodeQL is green, and nothing has reported
+// what the base branch requires.
+func TestWaitIsNotGreenWithoutTheRequiredChecks(t *testing.T) {
+	const sha = "1111111aaaa4f5061728394a5b6c7d8e9f001122"
+	const green = "success · 1 run · 0s · 1111111\nsuccess: CodeQL\n"
+	const note = "main requires 2 check(s) that nothing has reported on this commit: build, lint / lint; possible reasons: `[skip ci]` in the commit message, " +
+		"a conflict with the base branch, a path or branch filter of the workflow, or a job that has another name now"
+	for _, tc := range []struct {
+		name     string
+		target   []string
+		reported string
+		exit     int
+		want     string
+	}{
+		{"as text", []string{"--pr", "9"}, `{"name":"CodeQL","status":"completed"}`, 1,
+			"missing_checks · 1 run · 0s · 1111111\nsuccess: CodeQL\nnote: " + note + "\n"},
+		{"as JSON", []string{"--pr", "9", "--ndjson"}, `{"name":"CodeQL","status":"completed"}`, 1,
+			`{"sha":"` + sha + `","status":"completed","conclusion":"missing_checks","elapsed_s":0,` +
+				`"runs":[{"id":7,"name":"CodeQL","status":"completed","conclusion":"success","event":"dynamic"}],` +
+				`"missing_checks":["build","lint / lint"],"budget":{"limit_bytes":0,"used_bytes":0,"omitted_lines":0},"note":"` + note + "\"}\n"},
+		{"all have reported", []string{"--pr", "9"}, `{"name":"build","status":"completed"},{"name":"lint / lint","status":"completed"}`, 0, green},
+		// A commit has no base branch.
+		{"the commit by its sha", []string{"--sha", sha}, `{"name":"CodeQL","status":"completed"}`, 0, green},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitHub{answers: map[string][]answer{
+				"/pulls/9":                          {{200, `{"state":"open","base":{"ref":"main"},"head":{"sha":"` + sha + `"}}`}},
+				"/branches/main":                    {{200, `{"protection":{"required_status_checks":{"contexts":["build","lint / lint"]}}}`}},
+				"/commits/" + sha + "/check-runs":   {{200, `{"total_count":` + strconv.Itoa(strings.Count(tc.reported, "name")) + `,"check_runs":[` + tc.reported + `]}`}},
+				"/commits/" + sha + "/status":       {{200, `{"total_count":0,"statuses":[]}`}},
+				"/commits/" + sha + "/check-suites": {{200, `{"total_count":0,"check_suites":[]}`}},
+				"/actions/runs?head_sha=" + sha: {{200, `{"total_count":1,"workflow_runs":[
+					{"id":7,"workflow_id":5,"name":"CodeQL","event":"dynamic","status":"completed","conclusion":"success"}]}`}},
+			}}
+			withStartupGrace(t, 5*time.Millisecond)
+			stdout, err := runCifail(t, f, append([]string{"wait", "-R", "o/r", "--interval", "1ms"}, tc.target...)...)
+			if code := core.ExitCode(err); code != tc.exit || stdout != tc.want {
+				t.Errorf("exit = %d (%v), want %d; stdout:\n%s\nwant:\n%s", code, err, tc.exit, stdout, tc.want)
+			}
+		})
 	}
 }
 

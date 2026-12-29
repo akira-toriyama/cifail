@@ -76,16 +76,21 @@ type Budget struct {
 }
 
 // Verdict is the JSON `cifail wait` prints. Status is completed or in_progress.
-// Conclusion is success, failure, cancelled, pending, timed_out or no_runs: the exit
-// code and the decision to resume come from it.
+// Conclusion is success, failure, cancelled, missing_checks, pending, timed_out or
+// no_runs: the exit code and the decision to resume come from it.
 type Verdict struct {
 	SHA        string       `json:"sha"`
 	Status     string       `json:"status"`
 	Conclusion string       `json:"conclusion"`
 	ElapsedS   int          `json:"elapsed_s"`
 	Runs       []RunOutcome `json:"runs"`
-	Budget     Budget       `json:"budget"`
-	Note       string       `json:"note,omitempty"`
+	// MissingChecks names the checks that the base branch of the pull request requires and
+	// that nothing has reported on the commit. It is there only when the runs give nothing
+	// more to wait for, with the conclusion missing_checks or, before it is known that they
+	// do not come, pending.
+	MissingChecks []string `json:"missing_checks,omitempty"`
+	Budget        Budget   `json:"budget"`
+	Note          string   `json:"note,omitempty"`
 	// UnfinishedS is how long the earliest unfinished run has been going: what --timeout
 	// is held against. ElapsedS can be longer, because it counts finished runs too. It is
 	// not output.
