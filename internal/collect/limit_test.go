@@ -34,6 +34,11 @@ func TestLimitedAt(t *testing.T) {
 				"20 review-gate: FAIL review-needed", "20 ##[error]Process completed with exit code 1."}, false},
 		{"the step went on after a refused command",
 			[]string{"12 " + refused, "12 ##[error]Process completed with exit code 1.", "20 --- FAIL: TestX", "20 ##[error]Process completed with exit code 1."}, false},
+		{"the step had failed before the refused command",
+			[]string{"19 ##[error]glyph lint: the subject is too long", "20 " + refused, "20 ##[error]Process completed with exit code 1."}, false},
+		{"the next step was refused in the same second",
+			[]string{"20 ##[error]glyph lint: the subject is too long", "20 ##[error]Process completed with exit code 3.", "20 ##[group]Run gh api",
+				"20 " + refused, "20 ##[error]Process completed with exit code 1."}, false},
 		{"the message is far above the error",
 			[]string{"20 " + refused, "20 a", "20 b", "20 c", "20 d", "20 e", "20 f", "20 ##[error]Process completed with exit code 1."}, false},
 		{"the limit of a person's token",
@@ -58,7 +63,9 @@ func TestCollectNotesTheJobsThatTheRateLimitEnded(t *testing.T) {
 	later := jobLog([]string{"45 " + refused, "45 ##[error]Process completed with exit code 1."})
 	broken := jobLog([]string{"50 --- FAIL: TestX", "50 ##[error]Process completed with exit code 1."})
 	step := []gh.FailedStep{{Number: 2, Name: "s"}}
-	jobs := []gh.FailedJob{{ID: 7, Name: "sync", Steps: step}, {ID: 8, Name: "lint", Steps: step}, {ID: 9, Name: "test", Steps: step}}
+	// The job "test" has a second failed step, which the limit ended in every case.
+	jobs := []gh.FailedJob{{ID: 7, Name: "sync", Steps: step}, {ID: 8, Name: "lint", Steps: step},
+		{ID: 9, Name: "test", Steps: []gh.FailedStep{{Number: 2, Name: "s"}, {Number: 3, Name: "comment"}}}}
 
 	for _, tc := range []struct {
 		name             string
@@ -77,7 +84,7 @@ func TestCollectNotesTheJobsThatTheRateLimitEnded(t *testing.T) {
 			f := fakeGH{
 				run:        model.Run{ID: 42, Conclusion: "failure"},
 				failedJobs: jobs,
-				archive:    fakeArchive{stepLogs: map[string]map[int]string{"sync": {2: tc.sync}, "lint": {2: tc.lint}, "test": {2: tc.test}}},
+				archive:    fakeArchive{stepLogs: map[string]map[int]string{"sync": {2: tc.sync}, "lint": {2: tc.lint}, "test": {2: tc.test, 3: limited}}},
 			}
 			res, err := collectFrom(context.Background(), f, gh.Target{RunID: 42}, extract.Default(), false)
 			if err != nil {

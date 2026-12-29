@@ -177,11 +177,13 @@ The time is one hour after GitHub refused the request, the length of
 The limit can reset earlier, and other workflows can use it up again.
 
 The message `API rate limit exceeded for installation` in a log is not enough for
-this `note`: the step must also have ended on it. This was measured on 133 failed
-steps of akira-toriyama/dotfiles from 2026-12-27, a day on which that limit was
-used up. The message was in the logs of 112. The `note` counts 104 of them. The
-other 8 are steps of `review-gate`, which wrote an error of its own after the
-message.
+this `note`. The first failed step of the job must have ended on it, with no
+other error before it, because a later step can meet the limit in a job that the
+commit has already failed. This was measured on 109 failed jobs of
+akira-toriyama/dotfiles from 2026-12-27, a day on which that limit was used up.
+The first failed step of 82 had the message in its log. The `note` names 74 of
+them. The other 8 are jobs of `review-gate`, which wrote an error of its own
+after the message.
 
 For a run that has not finished, GitHub answers 404 for the log archive, so
 cifail downloads the log of each failed job by job id. The `note` of such a run

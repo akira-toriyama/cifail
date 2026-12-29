@@ -18,25 +18,32 @@ const (
 	// limitWindow is the length of GitHub's quota window ("Rate limits for the REST API").
 	// The window was open when GitHub refused the request, so it ends within this time.
 	limitWindow = time.Hour
-	// limitReach is how many lines above its last error a step can hold the message. The
+	// limitReach is how many lines above its error a step can hold the message. The
 	// program that was refused can write more after it, such as the rest of the JSON
-	// answer: up to 3 lines in the steps that the README counts.
+	// answer: up to 3 lines in the jobs that the README counts.
 	limitReach = 6
 )
 
 // limitedAt returns when GitHub refused the request that ended a failed step, and false
 // for a step that ended in another way. The message alone does not tell: a script can
 // warn about the refusal and go on to fail for a reason of its own, as review-gate does.
-// So an error with a reason between the message and the end of the step rules it out.
+// So every error has to come from the refusal, up to the first one in the second of the
+// last error.
 //
-// The last error can belong to the next step, because a log that cutStepLog returns can
-// hold lines of it from the same second. So each error of the last one's second counts.
+// The errors after that one do not count, because a log that cutStepLog returns can hold
+// lines of the next step from the same second.
 func limitedAt(stepLog string) (time.Time, bool) {
 	lines := parseLog(stepLog)
 	last := lastIndexFunc(lines, isErrorLine)
-	for i := last; i >= 0 && lines[i].sec == lines[last].sec; i-- {
-		if isErrorLine(lines[i]) && refusedAbove(lines[:i+1]) {
-			return time.Unix(lines[i].sec, 0), true
+	for i, l := range lines {
+		if !isErrorLine(l) {
+			continue
+		}
+		if !refusedAbove(lines[:i+1]) {
+			break
+		}
+		if l.sec == lines[last].sec {
+			return time.Unix(l.sec, 0), true
 		}
 	}
 	return time.Time{}, false
@@ -62,18 +69,16 @@ type limitedJobs struct {
 	last  time.Time
 }
 
+// add looks at the first failed step only. A step with `if: !cancelled()` runs in a job
+// that has already failed, so the limit can end it after the commit has failed the job.
 func (l *limitedJobs) add(job string, steps []extract.StepInput) {
-	limited := false
-	for _, s := range steps {
-		if at, ok := limitedAt(s.Log); ok {
-			limited = true
-			if at.After(l.last) {
-				l.last = at
-			}
-		}
+	at, ok := limitedAt(steps[0].Log)
+	if !ok {
+		return
 	}
-	if limited {
-		l.names = append(l.names, fmt.Sprintf("%q", job))
+	l.names = append(l.names, fmt.Sprintf("%q", job))
+	if at.After(l.last) {
+		l.last = at
 	}
 }
 
