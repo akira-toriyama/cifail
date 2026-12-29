@@ -10,8 +10,10 @@ COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 PKG="github.com/akira-toriyama/cifail/internal/version"
 
+# GOTOOLCHAIN stays unset, as in CI: a go older than go.mod's `toolchain` line
+# switches to that toolchain, and a newer one builds with itself.
 mkdir -p bin
-GOTOOLCHAIN=local go build -trimpath \
+go build -trimpath \
   -ldflags "-s -w -X '${PKG}.Version=${VERSION}' -X '${PKG}.Commit=${COMMIT}' -X '${PKG}.Date=${DATE}'" \
   -o bin/cifail ./cmd/cifail
 
