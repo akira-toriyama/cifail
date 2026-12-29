@@ -84,9 +84,10 @@ and exit codes.
 
 **Compatibility.** These change only with a new major version: the commands, the
 flags, the exit codes, the JSON fields with their meaning, and the layout of
-`cifail wait`'s text. A minor version can add a field, a flag, or a kind of line
-to the block of a run in that text. Which log lines an excerpt keeps, and the
-wording of a note or an error message, can change in any version.
+`cifail wait`'s text. A minor version can add a field, a value of `conclusion`,
+a flag, or a kind of line to the block of a run in that text. Which log lines an
+excerpt keeps, and the wording of a note or an error message, can change in any
+version.
 
 Authentication reuses the `gh` CLI token (`gh auth token`); cifail needs no
 setup of its own. Ctrl-C cancels the in-flight work (the `git`/`gh` child and
@@ -480,6 +481,53 @@ completes, and makes the verdict red if it fails. In JSON such a run has
 `"unlisted": true` and `"id": 0`. `--run` waits on one run by id and skips the
 check. A sha that GitHub does not hold (a commit that was not pushed, or one of
 another repository) exits `2`.
+
+`wait --pr` is green only when every check that the base branch requires has
+reported. A workflow that never starts leaves no run and no check suite, so the
+runs alone can be green while GitHub blocks the merge:
+
+```console
+$ cifail wait --pr 336 -R akira-toriyama/glyph-livefire --max-block 1m
+missing_checks · 1 run · 169s · 6d1e87e
+success: PR #336
+note: main requires 7 check(s) that nothing has reported on this commit: bite / bite, lint / lint, zizmor / zizmor, ci / test (ubuntu-latest), ci / test (macos-latest), review-gate / gate, repo-policy / repo-policy; possible reasons: `[skip ci]` in the commit message, a conflict with the base branch, a path or branch filter of the workflow, or a job that has another name now
+```
+
+This is
+[glyph-livefire#336](https://github.com/akira-toriyama/glyph-livefire/pull/336),
+read on 2026-12-29. The commit message has `[skip ci]` in it, and the only run is
+the one of CodeQL. The exit code is `1`, and in JSON the names are in
+`missing_checks`.
+
+`wait` asks for the required checks when the runs alone would end it with exit
+`0`, which includes a pull request without any run. It gives a missing check one
+minute to come, because GitHub can list a run late. The minute starts again after
+each poll that finds something unfinished on the commit, such as a check of
+another service, because a job that waits for others is listed only after they
+have ended. A call that ends before the minute is over returns `pending`, and its
+note names the missing checks and the unfinished ones. `--timeout` does not end
+such a wait, because it counts from the start of an unfinished run: a check that
+another service never finishes keeps every call `pending`.
+`TestAGreenVerdictNeedsTheRequiredChecks` holds `wait` to this, and
+`TestWaitIsNotGreenWithoutTheRequiredChecks` runs the whole command against a
+scripted GitHub.
+
+[prq](https://github.com/akira-toriyama/prq) prints the same checks as `MISSING`,
+and as `NOT_REPORTED` while another check is unfinished. Like prq, `wait` reads
+both branch protection and rulesets, and tells a check by its name alone.
+
+The verdict comes from the runs alone in these cases:
+
+- The pull request is closed or merged.
+- The base branch requires no check.
+- GitHub answers 403 or 404 for what is required or for what was reported, as it
+  does for the rulesets of a private repository of a free account.
+- The target is `--sha`, `--run` or the commit of the working directory, because
+  a commit does not tell which branch it is for.
+
+The question costs 5 requests, or 3 when the base branch requires no check. It
+made a call on a green pull request about 1.6 seconds longer: 3.8 seconds instead
+of 2.3, each the median of 6 calls (glyph-livefire#336, 2026-12-29).
 
 One call waits 9 minutes by default, which is under the 10 minutes after which
 an agent's shell kills a command. If the runs go on, the call returns `pending`,

@@ -73,6 +73,12 @@ type fakePoller struct {
 	newer      map[int64][]RunState
 	newerErr   error
 	newerAsked []int64
+
+	// missing is what MissingChecks finds, in the order of the calls. The last entry
+	// repeats. missingErrs answers the first calls instead, one error each.
+	missing      []MissingChecks
+	missingErrs  []error
+	missingCalls int
 }
 
 func (p *fakePoller) Target(context.Context) (string, error) {
@@ -185,6 +191,21 @@ func (p *fakePoller) Jobs(_ context.Context, ids []int64) (map[int64][]JobState,
 		out[id] = p.jobs[id]
 	}
 	return out, nil
+}
+
+func (p *fakePoller) MissingChecks(context.Context) (MissingChecks, error) {
+	if err := p.limited(); err != nil {
+		return MissingChecks{}, err
+	}
+	p.missingCalls++
+	n := p.missingCalls - 1
+	if n < len(p.missingErrs) {
+		return MissingChecks{}, p.missingErrs[n]
+	}
+	if len(p.missing) == 0 {
+		return MissingChecks{}, nil
+	}
+	return p.missing[min(n-len(p.missingErrs), len(p.missing)-1)], nil
 }
 
 func againErr(status, conclusion string) *core.StartedAgainError {
@@ -1034,9 +1055,10 @@ func TestAnOutageDoesNotHideAKnownRed(t *testing.T) {
 		{"the call's ceiling", [][]RunState{red}, []error{nil, errBadGateway}, 15 * time.Second, "failure"},
 		{"a rate limit past the ceiling", [][]RunState{red}, []error{nil, limit}, 15 * time.Second, "failure"},
 		{"a rerun since then", [][]RunState{red, {running(1, "ci")}}, []error{nil, nil, errBadGateway}, 25 * time.Second, "pending"},
+		{"a rerun that is green and lacks a check", [][]RunState{red, {completed(1, "ci", "success")}}, []error{nil}, 25 * time.Second, "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs}, script: tc.script}
+			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs, missing: []MissingChecks{{Base: "main", Names: []string{"build"}}}}, script: tc.script}
 			o := opts()
 			o.MaxBlock = tc.maxBlock
 			v, err := Run(context.Background(), &loglessOutage{p}, newClock(), o)

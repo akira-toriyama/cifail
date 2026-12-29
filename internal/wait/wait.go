@@ -63,6 +63,15 @@ type Suite struct {
 	HTMLURL    string
 }
 
+// MissingChecks are the checks that the base branch of a pull request requires and that
+// nothing has reported on its commit.
+type MissingChecks struct {
+	Base  string
+	Names []string
+	// Unfinished names the checks of the commit that have not finished.
+	Unfinished []string
+}
+
 type Poller interface {
 	// Target returns the commit the verdict reports. Run asks until it gets an
 	// answer, then never again.
@@ -77,6 +86,10 @@ type Poller interface {
 	// Suites returns the commit's GitHub Actions check suites, or nil when the
 	// target is one run. Run asks only when every listed run has completed.
 	Suites(ctx context.Context) ([]Suite, error)
+	// MissingChecks returns no Names when the target is not a pull request, and when
+	// GitHub does not say what is required or what was reported. Run asks only when the
+	// runs alone would end the wait with exit 0.
+	MissingChecks(ctx context.Context) (MissingChecks, error)
 	// Excerpts returns the failed jobs of a red run and the budget they used. A
 	// result next to an error lacks only the log lines, and its Note says why: it
 	// still makes a verdict. A *core.StartedAgainError says that the run was started
@@ -113,7 +126,7 @@ type Options struct {
 // a Ctrl-C the error may be ctx's own or the Poller's, so the caller has to look at ctx.
 func Run(ctx context.Context, p Poller, clk Clock, o Options) (model.Verdict, error) {
 	callStart := clk.Now()
-	var st state
+	st := state{quietSince: callStart}
 	for {
 		if err := ctx.Err(); err != nil {
 			return model.Verdict{}, err
@@ -184,6 +197,14 @@ type state struct {
 	// cancelledSince is when, with Options.Follow, a poll first found a cancelled run and
 	// no newer one. It is zero while there is no such run.
 	cancelledSince time.Time
+	// missing is what the last poll found that the pull request lacks, although its runs
+	// gave nothing more to wait for.
+	missing MissingChecks
+	// quietSince is since when no poll has found anything unfinished on the commit, or
+	// zero after one that has. It starts as the start of the call, like the wait for a
+	// first run: a call with the least --max-block could not say that a check is missing
+	// if its time counted from the first answer.
+	quietSince time.Time
 
 	seenRuns    bool
 	failedPolls int // transient failures since the last poll that succeeded
@@ -230,22 +251,34 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		}
 		runs = withUnlisted(runs, listed, suites)
 	}
-	st.runs, st.replaced = runs, replaced
+	st.runs, st.replaced, st.missing = runs, replaced, MissingChecks{}
 	if len(runs) == 0 {
 		// Only conclude no_runs before we have ever seen a run for this sha; a
 		// transient empty list after runs appeared must not read as green.
-		if !st.seenRuns && clk.Now().Sub(callStart) >= o.StartupGrace {
+		if st.seenRuns || clk.Now().Sub(callStart) < o.StartupGrace {
+			return nil, nil
+		}
+		if wait, err := st.waitForChecks(ctx, p, clk, o); wait || err != nil {
+			return nil, err
+		}
+		if len(st.missing.Names) == 0 {
 			return &model.Verdict{SHA: st.sha, Status: "completed", Conclusion: "no_runs",
 				Runs: []model.RunOutcome{},
 				Note: "no workflow runs found for this sha (nothing triggered on this event, or the push has not registered yet)"}, nil
 		}
-		return nil, nil
+		return st.terminalVerdict(ctx, p, 0)
 	}
 	st.seenRuns = true
 	if !allCompleted(runs) {
 		st.logless = nil // a rerun, or a run that began after the red one
-		st.cancelledSince = time.Time{}
+		st.cancelledSince, st.quietSince = time.Time{}, time.Time{}
 		return nil, nil
+	}
+	if overallConclusion(runs) == "success" {
+		st.logless = nil // the red run was started again, and is green now
+		if wait, err := st.waitForChecks(ctx, p, clk, o); wait || err != nil {
+			return nil, err
+		}
 	}
 	// GitHub can show a run as cancelled before it lists the run that cancelled it: the
 	// list was 3 seconds late after 1 of 3 pushes (glyph-livefire, 2026-12-27). A commit
@@ -269,6 +302,34 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		return nil, nil
 	}
 	return v, nil
+}
+
+// waitForChecks reports whether the wait has to go on for a check that the pull request
+// requires and that nothing has reported. A workflow that never starts leaves no trace in
+// the run list or in the check suites: a commit message that quoted `[skip ci]` left only
+// CodeQL to run, and wait reported success (glyph pull request 457, 2026-12-29).
+//
+// A run can be listed late, and another service can report a check without any run, so a
+// check is given Options.StartupGrace to come. After that it is taken for one that never
+// comes. While something else on the commit is unfinished the time does not count, because
+// GitHub adds a job that waits for others only when those have ended. prq draws the same
+// line between NOT_REPORTED and MISSING.
+func (st *state) waitForChecks(ctx context.Context, p Poller, clk Clock, o Options) (bool, error) {
+	missing, err := p.MissingChecks(ctx)
+	if err != nil {
+		return false, err
+	}
+	st.missing = missing
+	switch {
+	case len(missing.Names) == 0:
+		return false, nil
+	case len(missing.Unfinished) > 0:
+		st.quietSince = time.Time{}
+		return true, nil
+	case st.quietSince.IsZero():
+		st.quietSince = clk.Now()
+	}
+	return clk.Now().Sub(st.quietSince) < o.StartupGrace, nil
 }
 
 // follow puts in the place of each cancelled run the newest run that the same workflow,
@@ -303,7 +364,7 @@ func follow(ctx context.Context, p Poller, runs []RunState) ([]RunState, error) 
 func (st *state) pending(ctx context.Context, p Poller, conclusion string, clk Clock, pollErr error) (model.Verdict, error) {
 	v := model.Verdict{SHA: st.sha, Status: "in_progress", Conclusion: conclusion,
 		ElapsedS: elapsedS(clk, earliestStart(st.runs)), Runs: summaries(st.runs),
-		UnfinishedS: elapsedS(clk, earliestIncompleteStart(st.runs))}
+		UnfinishedS: elapsedS(clk, earliestIncompleteStart(st.runs)), MissingChecks: st.missing.Names}
 	notes := st.listNotes()
 	limit, limited := errors.AsType[*core.RateLimitError](pollErr)
 	switch {
@@ -473,7 +534,8 @@ func withUnlisted(runs, listed []RunState, suites []Suite) []RunState {
 
 // listNotes says, once per verdict, what a reader of the commit's run list would
 // not expect: runs that are left out, runs of another commit, runs that carry no id or
-// name, and a cancelled run that follow found no newer run for.
+// name, a cancelled run that follow found no newer run for, and required checks that
+// nothing has reported.
 func (st *state) listNotes() []string {
 	var notes []string
 	if st.replaced > 0 {
@@ -497,8 +559,19 @@ func (st *state) listNotes() []string {
 	if unlisted > 0 {
 		notes = append(notes, fmt.Sprintf("the run list did not return %d run(s) of this commit; each is reported from its check suite, without logs", unlisted))
 	}
+	if n := len(st.missing.Names); n > 0 {
+		notes = append(notes, fmt.Sprintf("%s requires %d check(s) that nothing has reported on this commit: %s",
+			st.missing.Base, n, strings.Join(st.missing.Names, ", ")))
+		if len(st.missing.Unfinished) > 0 {
+			notes = append(notes, "they can still come while another check is unfinished: "+strings.Join(st.missing.Unfinished, ", "))
+		}
+	}
 	return notes
 }
+
+// missingNote gives what keeps a check from ever coming. None of it leaves a run to open.
+const missingNote = "possible reasons: `[skip ci]` in the commit message, a conflict with the base branch, " +
+	"a path or branch filter of the workflow, or a job that has another name now"
 
 func summaries(runs []RunState) []model.RunOutcome {
 	outs := make([]model.RunOutcome, len(runs))
@@ -601,7 +674,11 @@ func (st *state) terminalVerdict(ctx context.Context, p Poller, elapsed int) (*m
 		}
 	}
 	v := model.Verdict{SHA: st.sha, Status: "completed", Conclusion: overallConclusion(st.runs),
-		ElapsedS: elapsed, Runs: outs, Budget: budget}
+		ElapsedS: elapsed, Runs: outs, Budget: budget, MissingChecks: st.missing.Names}
+	if len(v.MissingChecks) > 0 {
+		v.Conclusion = "missing_checks"
+		notes = append(notes, missingNote)
+	}
 	if len(notes) > 0 {
 		v.Note = strings.Join(notes, "; ")
 	}
@@ -645,8 +722,10 @@ func ExitCode(v model.Verdict) core.Code {
 	switch v.Conclusion {
 	case "success", "no_runs":
 		return core.CodeOK // 0
-	case "failure", "cancelled":
-		return core.Code(1) // red — CI concluded failure/cancelled; shell && stops here
+	case "failure", "cancelled", "missing_checks":
+		// Red, so that a shell && stops here. A check that never comes is not 124: a
+		// caller runs the command again on that code, and would do so for good.
+		return core.Code(1)
 	case "pending", "timed_out":
 		return core.CodeNotConcluded // 124
 	default:

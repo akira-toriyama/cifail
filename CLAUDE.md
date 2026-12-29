@@ -76,8 +76,8 @@ job で終わった run は 51613153353）。増える request は、名指し�
 
 終わっていない run を読むのは `--run` だけである。`--pr` がそれを選ぶには、終わっていない run ごとに job を聞く
 ことになり、落ちた check の run の id は prq がすでに示している。`--branch` は、server が `status=failure` で絞った
-一覧から選ぶので、終わっていない run はそこに無い。`wait` は、job が落ちた時点では返らない。`wait` の `1` は、run が
-赤で終わったことを意味する。
+一覧から選ぶので、終わっていない run はそこに無い。`wait` は、job が落ちた時点では返らない。落ちた job のために
+`1` を返すのは、run が赤で終わってからである。
 
 `--pr` と `--branch` は、どのコマンドでも `failure` の run だけを探す。`--pr` は、head commit の run のうち `wait` が
 数えるもの（`internal/current`）から選ぶ。同じ pull request について `wait` や prq と食い違わないためである。
@@ -85,9 +85,9 @@ job で終わった run は 51613153353）。増える request は、名指し�
 「無い」ではなく、もっと古い失敗になる。
 
 `wait` subcommand は、基本の code に `124` を足す（呼び出し時間か deadline のうちに run が終わらなかった。conclusion が
-`pending`=再実行 と `timed_out` を区別する）。`wait` での `1` は、CI の run が赤になったこと（failure/cancelled）を
-意味する。`wait` は、exit が 0 でないときも、`core.Error.Silent` によって verdict を **stdout** に書く（stderr の
-envelope は無い）。
+`pending`=再実行 と `timed_out` を区別する）。`wait` での `1` は、CI の run が赤になったこと（failure/cancelled）か、
+pull request の必須の check が報告されないこと（missing_checks）を意味する。`wait` は、exit が 0 でないときも、
+`core.Error.Silent` によって verdict を **stdout** に書く（stderr の envelope は無い）。
 
 1 回の呼び出しが待つ長さ（`--max-block`、既定は `wait.DefaultMaxBlock` の 9 分）と、run の deadline（`--timeout`）は
 別の上限で、先に来たほうが呼び出しを終える。既定の 9 分は、agent の shell が command を 10 分で切る前に `pending` を
@@ -148,6 +148,19 @@ error の code は `3` である。`wait` の外に出たら bug で、`wait` �
 `wait.Run` は、その commit の GitHub Actions の check suite を Poller に尋ね、一覧に run の無い suite を、終わって
 いない run か失敗した run として扱う（`RunState.Unlisted`）。数えるのは `github-actions` app の suite だけである。
 ほかの app の suite は、いつまでも queued のままのことがある。
+
+`wait --pr` は、run だけを見れば `0` で終わるところ（`success` と `no_runs`）で、base branch の必須の check のうち、
+まだ何も報告していないものを聞く（`gh.MissingChecks`、`wait.waitForChecks`）。始まらなかった workflow は、run の一覧
+にも check suite にも跡を残さない。commit メッセージが `[skip ci]` を引用した glyph の pull request 457 では、
+CodeQL の run 1 つだけで緑と答えた（2026-12-29）。欠けている check は `Options.StartupGrace` の間だけ待ち、それでも
+来なければ `missing_checks`（`1`）で終わる。`124` にしないのは、`124` が打ち直しを求める code で、来ない check には
+何度打ち直しても同じ答えになるからである。ほかの check が終わっていない間は、その時間を数えずに待つ。どちらも、prq の
+`MISSING`（exit `1`）と `NOT_REPORTED`（exit `2`）の分け方と同じである。check を名前だけで見分けることも prq と
+同じで、変えるときは prq と一緒に変える。必須の check は、branch protection の endpoint ではなく branch の endpoint
+から読む。前者は admin にしか答えない。403 と 404 は「必須の check が無い」と同じに扱う。無料の account の private
+repo では、ruleset の endpoint が 403 を返す。赤い run があるときと、run が終わっていないときは聞かない。答えが
+verdict を変えず、request だけが増えるからである。`--sha` と `--run` と既定の対象では聞かない。commit からは、どの
+branch に入れる変更かが分からない。
 
 `wait` は、1 つの commit の run のうち、workflow の id と event が同じ run を、id の最も大きい 1 つだけで判定する
 （`internal/current`）。label や title の編集は、同じ commit で workflow をもう一度走らせ、GitHub は古い run も持ち

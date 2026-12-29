@@ -2,7 +2,6 @@ package gh
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -50,7 +49,10 @@ type apiRunList struct {
 
 type apiPull struct {
 	State string `json:"state"`
-	Head  struct {
+	Base  struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+	Head struct {
 		SHA string `json:"sha"`
 		Ref string `json:"ref"`
 		// Repo is nil when the fork the pull request came from was deleted.
@@ -128,14 +130,13 @@ func (c *Client) PullHeadSHA(ctx context.Context, pr int) (string, error) {
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	status, err := c.getJSONStatus(ctx, "/repos/"+p.Head.Repo.FullName+"/git/ref/heads/"+escapeRef(p.Head.Ref), &branch)
+	ok, err := c.getIfReadable(ctx, "/repos/"+p.Head.Repo.FullName+"/git/ref/heads/"+escapeRef(p.Head.Ref), &branch)
 	if err != nil {
-		_, limited := errors.AsType[*core.RateLimitError](err)
-		if !limited && (status == http.StatusNotFound || status == http.StatusForbidden) {
-			// The branch was deleted, or the token cannot read the fork.
-			return p.Head.SHA, nil
-		}
 		return "", err
+	}
+	if !ok {
+		// The branch was deleted, or the token cannot read the fork.
+		return p.Head.SHA, nil
 	}
 	if branch.Object.SHA == "" {
 		return "", core.APIf("branch %q of PR #%d has no sha", p.Head.Ref, pr)
