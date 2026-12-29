@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -979,7 +978,7 @@ func TestWaitIsNotGreenWithoutTheRequiredChecks(t *testing.T) {
 			f := &fakeGitHub{answers: map[string][]answer{
 				"/pulls/9":                          {{200, `{"state":"open","base":{"ref":"main"},"head":{"sha":"` + sha + `"}}`}},
 				"/branches/main":                    {{200, `{"protection":{"required_status_checks":{"contexts":["build","lint / lint"]}}}`}},
-				"/commits/" + sha + "/check-runs":   {{200, `{"total_count":` + strconv.Itoa(strings.Count(tc.reported, "name")) + `,"check_runs":[` + tc.reported + `]}`}},
+				"/commits/" + sha + "/check-runs":   {{200, fmt.Sprintf(`{"total_count":%d,"check_runs":[%s]}`, strings.Count(tc.reported, "name"), tc.reported)}},
 				"/commits/" + sha + "/status":       {{200, `{"total_count":0,"statuses":[]}`}},
 				"/commits/" + sha + "/check-suites": {{200, `{"total_count":0,"check_suites":[]}`}},
 				"/actions/runs?head_sha=" + sha: {{200, `{"total_count":1,"workflow_runs":[
