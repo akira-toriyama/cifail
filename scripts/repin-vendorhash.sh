@@ -32,20 +32,13 @@
 # them without nix, so CI can catch a change that was not re-pinned. They are two
 # lines because furrow's check-version-lockstep.sh reads the go.sum line too.
 #
-# A flake.nix stamped before the modules.txt line existed has the go.sum line
-# alone. `--check` judges it by go.sum, and says what it cannot see; the default
-# re-pins it, which adds the line. The allowance keeps the CI of those repos
-# green when fleet-sync ships them this script. Once every one of them has the
-# line, a missing one is to become an error here.
-#
 # Contract:
 #   - `--check`: exit 0 when both stamps match the tree and flake.nix's one
-#     vendorHash line holds a pinned sha256, else 1 (no go.sum stamp, a stale
-#     stamp, not exactly one vendorHash line, a fakeHash left behind, or a
-#     modules.txt stamp and no `go` that could judge it); it never calls nix and
-#     never writes;
-#   - the default: exit 0 and no write when `--check` would pass and neither
-#     stamp is missing (`--force` re-derives the hash anyway);
+#     vendorHash line holds a pinned sha256, else 1 (a missing or a stale stamp,
+#     not exactly one vendorHash line, a fakeHash left behind, or no `go` that
+#     could judge the modules.txt stamp); it never calls nix and never writes;
+#   - the default: exit 0 and no write when `--check` would pass (`--force`
+#     re-derives the hash anyway);
 #   - exit 1 with flake.nix byte-identical when nix is absent, flake.nix carries
 #     no single vendorHash line, `nix build` fails for any reason other than
 #     the expected fixed-output mismatch, or nix vendored other packages than
@@ -57,9 +50,8 @@
 #     stamps were written after the final `nix build` with that hash passed;
 #   - exit 2 on usage.
 # Writes only flake.nix. Needs `nix` with flakes, whose default package is the
-# buildGoModule one. `--check` needs `go` instead, and only for a modules.txt
-# stamp. Runs from anywhere inside the repo (it cd's to the repo root:
-# scripts/..).
+# buildGoModule one. `--check` needs `go` instead. Runs from anywhere inside the
+# repo (it cd's to the repo root: scripts/..).
 set -eu
 cd "$(dirname "$0")/.."
 # Bytes, not characters: BSD sed aborts on a byte that is not UTF-8 under a
@@ -132,16 +124,9 @@ if [ "$mode" != check ] || { [ -n "$modstamp" ] && [ "$stamp" = "$gosum" ] && [ 
   fi
 fi
 
-if [ "$mode" != force ] && [ "$stamp" = "$gosum" ] && [ -n "$current" ]; then
-  if [ -n "$modstamp" ] && [ "$modstamp" = "$modules" ]; then
-    printf 'ok — flake.nix vendorHash stamps already match go.sum and vendor/modules.txt (%s)\n' "$current"
-    exit 0
-  fi
-  if [ -z "$modstamp" ] && [ "$mode" = check ]; then
-    printf 'ok — flake.nix vendorHash stamp already matches go.sum (%s)\n' "$current"
-    echo "  no '# vendor/modules.txt sha256:' stamp, so the first import of a package from a module already in go.sum goes unseen; to add it: sh scripts/repin-vendorhash.sh (needs nix)"
-    exit 0
-  fi
+if [ "$mode" != force ] && [ "$stamp" = "$gosum" ] && [ -n "$current" ] && [ -n "$modstamp" ] && [ "$modstamp" = "$modules" ]; then
+  printf 'ok — flake.nix vendorHash stamps already match go.sum and vendor/modules.txt (%s)\n' "$current"
+  exit 0
 fi
 
 if [ "$mode" = check ]; then
@@ -152,6 +137,8 @@ if [ "$mode" = check ]; then
     printf '  stamped go.sum sha256: %s\n  actual  go.sum sha256: %s\n' "$stamp" "$gosum" >&2
   elif [ -z "$current" ]; then
     echo "✖ flake.nix's vendorHash holds no pinned sha256 (a fakeHash left behind?)" >&2
+  elif [ -z "$modstamp" ]; then
+    echo "✖ flake.nix carries no '# vendor/modules.txt sha256:' stamp, so nothing shows its vendorHash was derived from the packages imported here" >&2
   elif [ -n "$modules" ]; then
     echo "✖ the imports or go.mod changed what 'go mod vendor' writes, but flake.nix's vendorHash was not re-pinned:" >&2
     printf '  stamped vendor/modules.txt sha256: %s\n  actual  vendor/modules.txt sha256: %s\n' "$modstamp" "$modules" >&2
@@ -223,8 +210,7 @@ fi
 # The pin alone first: the stamps say a build passed, so they wait for one. A
 # kill no trap can catch, during this build, leaves the new pin under the old
 # stamps or none, which --check rejects unless it passed before the run (a forced
-# re-pin, or one that adds the modules.txt stamp). One during the probe leaves the
-# fakeHash, which it rejects.
+# re-pin). One during the probe leaves the fakeHash, which it rejects.
 sed "s|^\([[:space:]]*\)vendorHash = [^;]*;|\1vendorHash = \"$got\";|" "$orig" > flake.nix
 # goModules is buildGoModule's own vendor tree, the one that $got hashes, and the
 # last path printed.
