@@ -68,8 +68,8 @@ type Suite struct {
 type MissingChecks struct {
 	Base  string
 	Names []string
-	// Unfinished is true when another check of the commit has not finished.
-	Unfinished bool
+	// Unfinished names the checks of the commit that have not finished.
+	Unfinished []string
 }
 
 type Poller interface {
@@ -275,6 +275,7 @@ func (st *state) poll(ctx context.Context, p Poller, clk Clock, callStart time.T
 		return nil, nil
 	}
 	if overallConclusion(runs) == "success" {
+		st.logless = nil // the red run was started again, and is green now
 		if wait, err := st.waitForChecks(ctx, p, clk, o); wait || err != nil {
 			return nil, err
 		}
@@ -322,7 +323,7 @@ func (st *state) waitForChecks(ctx context.Context, p Poller, clk Clock, o Optio
 	switch {
 	case len(missing.Names) == 0:
 		return false, nil
-	case missing.Unfinished:
+	case len(missing.Unfinished) > 0:
 		st.quietSince = time.Time{}
 		return true, nil
 	case st.quietSince.IsZero():
@@ -561,6 +562,9 @@ func (st *state) listNotes() []string {
 	if n := len(st.missing.Names); n > 0 {
 		notes = append(notes, fmt.Sprintf("%s requires %d check(s) that nothing has reported on this commit: %s",
 			st.missing.Base, n, strings.Join(st.missing.Names, ", ")))
+		if len(st.missing.Unfinished) > 0 {
+			notes = append(notes, "they can still come while another check is unfinished: "+strings.Join(st.missing.Unfinished, ", "))
+		}
 	}
 	return notes
 }

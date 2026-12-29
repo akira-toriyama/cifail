@@ -17,7 +17,7 @@ func TestAGreenVerdictNeedsTheRequiredChecks(t *testing.T) {
 	codeql := completed(1, "CodeQL", "success")
 	lacks := MissingChecks{Base: "main", Names: []string{"build", "lint / lint"}}
 	unfinished := lacks
-	unfinished.Unfinished = true
+	unfinished.Unfinished = []string{"license/cla"}
 	none := MissingChecks{Base: "main"}
 	for _, tc := range []struct {
 		name       string
@@ -43,6 +43,8 @@ func TestAGreenVerdictNeedsTheRequiredChecks(t *testing.T) {
 			[]MissingChecks{lacks}, "missing_checks", 1, lacks.Names, 80 * time.Second},
 		{"never, after another check that ended", [][]RunState{{codeql}},
 			[]MissingChecks{lacks, unfinished, lacks}, "missing_checks", 1, lacks.Names, 80 * time.Second},
+		{"another check goes on, and none is missing", [][]RunState{{codeql}}, []MissingChecks{{Base: "main", Unfinished: unfinished.Unfinished}},
+			"success", 0, nil, 0},
 		{"another check does not finish", [][]RunState{{codeql}}, []MissingChecks{unfinished},
 			"pending", core.CodeNotConcluded, lacks.Names, 9 * time.Minute},
 		{"no run at all", [][]RunState{{}}, []MissingChecks{lacks},
@@ -70,6 +72,9 @@ func TestAGreenVerdictNeedsTheRequiredChecks(t *testing.T) {
 			}
 			if says := strings.Contains(v.Note, missingNote); says != (tc.conclusion == "missing_checks") {
 				t.Errorf("note = %q, want the reasons only when the checks do not come", v.Note)
+			}
+			if says := strings.HasSuffix(v.Note, "another check is unfinished: license/cla"); says != (tc.conclusion == "pending") {
+				t.Errorf("note = %q, want what the call still waits for", v.Note)
 			}
 		})
 	}

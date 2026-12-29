@@ -38,7 +38,7 @@ func TestMissingChecks(t *testing.T) {
 		return s
 	}
 	missing := func(names ...string) MissingChecks { return MissingChecks{Base: "release/1#x", Names: names} }
-	unfinished := func(m MissingChecks) MissingChecks { m.Unfinished = true; return m }
+	unfinished := func(m MissingChecks, name string) MissingChecks { m.Unfinished = []string{name}; return m }
 	for _, tc := range []struct {
 		name   string
 		answer map[string]string
@@ -54,9 +54,9 @@ func TestMissingChecks(t *testing.T) {
 			runs + "1": `{"total_count":2,"check_runs":[{"name":"build","status":"completed"}]}`,
 			runs + "2": `{"total_count":2,"check_runs":[{"name":"lint / lint","status":"completed"}]}`}), missing("cla")},
 		{"another check runs", script(map[string]string{
-			runs + "1": `{"total_count":1,"check_runs":[{"name":"build","status":"in_progress"}]}`}), unfinished(missing("lint / lint", "cla"))},
+			runs + "1": `{"total_count":1,"check_runs":[{"name":"build","status":"in_progress"}]}`}), unfinished(missing("lint / lint", "cla"), "build")},
 		{"another status is pending", script(map[string]string{
-			statuses + "1": `{"total_count":1,"statuses":[{"context":"cla","state":"pending"}]}`}), unfinished(missing("build", "lint / lint"))},
+			statuses + "1": `{"total_count":1,"statuses":[{"context":"cla","state":"pending"}]}`}), unfinished(missing("build", "lint / lint"), "cla")},
 		// GitHub answers so on a private repository of a free account.
 		{"the rulesets may not be read", script(map[string]string{rules: forbidden}), missing("build", "lint / lint", "cla")},
 

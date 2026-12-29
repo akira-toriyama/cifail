@@ -1055,9 +1055,10 @@ func TestAnOutageDoesNotHideAKnownRed(t *testing.T) {
 		{"the call's ceiling", [][]RunState{red}, []error{nil, errBadGateway}, 15 * time.Second, "failure"},
 		{"a rate limit past the ceiling", [][]RunState{red}, []error{nil, limit}, 15 * time.Second, "failure"},
 		{"a rerun since then", [][]RunState{red, {running(1, "ci")}}, []error{nil, nil, errBadGateway}, 25 * time.Second, "pending"},
+		{"a rerun that is green and lacks a check", [][]RunState{red, {completed(1, "ci", "success")}}, []error{nil}, 25 * time.Second, "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs}, script: tc.script}
+			p := &scriptedPoller{fakePoller: &fakePoller{polls: tc.runs, missing: []MissingChecks{{Base: "main", Names: []string{"build"}}}}, script: tc.script}
 			o := opts()
 			o.MaxBlock = tc.maxBlock
 			v, err := Run(context.Background(), &loglessOutage{p}, newClock(), o)

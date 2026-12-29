@@ -505,9 +505,12 @@ minute to come, because GitHub can list a run late. The minute starts again afte
 each poll that finds something unfinished on the commit, such as a check of
 another service, because a job that waits for others is listed only after they
 have ended. A call that ends before the minute is over returns `pending`, and its
-note names the missing checks too. `TestAGreenVerdictNeedsTheRequiredChecks`
-holds `wait` to this, and `TestWaitIsNotGreenWithoutTheRequiredChecks` runs the
-whole command against a scripted GitHub.
+note names the missing checks and the unfinished ones. `--timeout` does not end
+such a wait, because it counts from the start of an unfinished run: a check that
+another service never finishes keeps every call `pending`.
+`TestAGreenVerdictNeedsTheRequiredChecks` holds `wait` to this, and
+`TestWaitIsNotGreenWithoutTheRequiredChecks` runs the whole command against a
+scripted GitHub.
 
 [prq](https://github.com/akira-toriyama/prq) prints the same checks as `MISSING`,
 and as `NOT_REPORTED` while another check is unfinished. Like prq, `wait` reads

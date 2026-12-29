@@ -13,9 +13,9 @@ import (
 type MissingChecks struct {
 	Base  string   // the branch that requires them
 	Names []string // the required checks that nothing has reported on the commit
-	// Unfinished is true when another check of the commit has not finished, so that one
-	// of Names can still come after it.
-	Unfinished bool
+	// Unfinished names the checks of the commit that have not finished. One of Names can
+	// still come after them.
+	Unfinished []string
 }
 
 type apiBranch struct {
@@ -105,9 +105,9 @@ func (c *Client) requiredChecks(ctx context.Context, branch string) ([]string, e
 }
 
 // reportedChecks returns the names of the check runs and the commit statuses of a commit,
-// and whether one of them has not finished. The names are nil when the token may not read
+// and those of them that have not finished. The names are nil when the token may not read
 // them all: a check that looks absent may then have reported.
-func (c *Client) reportedChecks(ctx context.Context, sha string) (names map[string]bool, unfinished bool, err error) {
+func (c *Client) reportedChecks(ctx context.Context, sha string) (names map[string]bool, unfinished []string, err error) {
 	names = map[string]bool{}
 	for _, kind := range []string{"check-runs", "status"} {
 		seen := 0
@@ -115,15 +115,19 @@ func (c *Client) reportedChecks(ctx context.Context, sha string) (names map[stri
 			var list apiReported
 			ok, err := c.getIfReadable(ctx, c.repoPath(fmt.Sprintf("/commits/%s/%s?per_page=100&page=%d", sha, kind, page)), &list)
 			if err != nil || !ok {
-				return nil, false, err
+				return nil, nil, err
 			}
 			for _, r := range list.CheckRuns {
 				names[r.Name] = true
-				unfinished = unfinished || r.Status != "completed"
+				if r.Status != "completed" {
+					unfinished = append(unfinished, r.Name)
+				}
 			}
 			for _, s := range list.Statuses {
 				names[s.Context] = true
-				unfinished = unfinished || s.State == "pending"
+				if s.State == "pending" {
+					unfinished = append(unfinished, s.Context)
+				}
 			}
 			n := len(list.CheckRuns) + len(list.Statuses)
 			seen += n
