@@ -11,7 +11,8 @@ cmd/cifail            → os.Exit(cli.Execute())
 internal/cli          → cobra adapter: flags, exit-code contract, JSON output,
                         and the text form of wait's verdict (waittext.go)
 internal/collect      → orchestrates gh → extract → model.Result; cuts a failed
-                        step out of the job log (steplog.go)
+                        step out of the job log (steplog.go); names the jobs that the
+                        API rate limit of GitHub Actions ended (limit.go)
 internal/gh           → GitHub REST (reuses `gh auth token`); resolve run, jobs,
                         annotations, log archive, job log, runs-for-sha, all-jobs/
                         attempt-jobs/branch-runs (for `flake`). IO lives here and ONLY here.
